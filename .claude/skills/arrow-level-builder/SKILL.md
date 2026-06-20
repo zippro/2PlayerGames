@@ -1,0 +1,65 @@
+---
+name: arrow-level-builder
+description: Build Arrow Escape / Arrow Puzzle game levels from reference screenshots. Use when the user wants to create, rebuild, fix, or add levels for the arrow-puzzle game from reference images — including making levels solvable, removing overlaps, or batch-processing many levels. Triggers: "build levels", "rebuild level N", "add levels from screenshots", "make levels solvable", "fix the broken levels", "trace a reference image into a level".
+---
+
+# Arrow Level Builder
+
+Convert a low-res reference screenshot of an Arrow Escape puzzle into a complete, **guaranteed-solvable, overlap-free** level for `lib/arrowLevels.js`. The references are ~10px/cell so arrowhead directions and some faint lines are unreadable — so the builder traces the maze lines faithfully and **designs** the unreadable parts (head directions, deadlock fixes) to produce a polished, playable level. Fast (~0.5–2s/level) and self-verifying.
+
+## The game rule (critical — the builder targets this)
+An arrow escapes only if the **entire ray from its tip to the board edge** (in its last-segment direction) is clear of other arrows' cells — `canArrowEscape` in `lib/arrowLevels.js`. This is the authentic Rush-Hour-style mechanic. A level is "solvable" iff repeatedly removing any escapable arrow empties the board (removal only frees space, so order doesn't affect solvability). Arrows must also be **cell-disjoint** (no two share a cell) — the validator forbids overlaps.
+
+## How it works (pipeline)
+`scripts/lib/build-level.mjs` → `buildLevel(refPng, id, gridW?, gridH?)`:
+1. **Trace** (`scripts/lib/trace-core.mjs`): calibrate grid → adaptive edge detection (solid + bridging-faint lines, arrowhead-bleed excluded) → segment into arrow paths.
+2. **Design** (`scripts/lib/completion.mjs` → `designSolvable`): **constructive reverse-peel** — greedily orient each arrow so its tip-ray to the edge is clear of the others, peel it, repeat. The peel order reversed *is* a valid solution → solvable by construction in one O(N²) pass (no search). Removes overlaps by trimming; on a true geometric deadlock, drops the longest blocker.
+3. **Score**: difficulty 0–1 (`scripts/lib/orient-solver.mjs` → `difficulty`, bands TRIVIAL/EASY/GOOD/HARD/BRUTAL) and similarity = edge-IoU vs the traced reference.
+
+Guarantees on every output: **solvable under the real game rule + zero overlaps**. Faithfulness (similarity, drops) varies: sparse levels keep 100% of arrows; very dense ones may drop a few to stay solvable.
+
+## Usage
+
+**Build/rebuild all 200 levels** (refs in `app/Screenshots/{1-50,51-100,101-150,151-200}/{id}.png`):
+```bash
+node scripts/build-all.mjs --from 1 --to 200      # backs up arrowLevels.js → .bak, validates, restores on regression
+node scripts/build-all.mjs --dry --from 1 --to 200 # preview, no write
+```
+Levels 1–100 use the known grid dims from `lib/arrowLevels.js`; 101–200 auto-detect the grid. It merges (built levels override; untouched ids kept), then re-imports and re-validates the written file.
+
+**Add a new level N** from a screenshot:
+1. Put the reference at `app/Screenshots/<range>/<N>.png`.
+2. `node scripts/build-all.mjs --from N --to N` (auto-detects grid), or to be exact pass dims by adding the level stub with `gridW/gridH` to `arrowLevels.js` first.
+
+**One level, programmatically:**
+```js
+import { buildLevel } from './scripts/lib/build-level.mjs';
+const { level, report } = await buildLevel('app/Screenshots/151-200/175.png', 175 /*, gridW, gridH */);
+// report: { grid, finalArrows, drops, similarity, difficulty, band, ms, status }
+```
+
+## Verify a level is correct
+```bash
+node scripts/check-solvable.mjs <id>     # solvable under the real game rule (0 stuck)
+node scripts/edge-diff.mjs <id>          # traced lines vs reference image (needs public/level<id>-ref.png)
+```
+Overlap check: every cell owned by ≤1 arrow (`getArrowCells` from `lib/arrowLevels.js`).
+
+## Improving faithfulness (when a level drops too many arrows)
+Dense levels deadlock and drop arrows. To keep more:
+- **Provide exact grid dims** — auto-detect (~70% correct) is the biggest source of low similarity; passing `--w --h` (or a stub in arrowLevels.js) fixes the frame.
+- Tune `designSolvable`'s deadlock handler in `completion.mjs` to **shorten** the blocker (frees its corridor) before dropping it.
+- Improve grid auto-detection in `trace-core.mjs::calibrateGrid` (autocorrelation cell + edge-count origin) for fine grids.
+
+## Key files
+- `scripts/lib/trace-core.mjs` — image → grid + lines + segmented arrows
+- `scripts/lib/orient-solver.mjs` — game-accurate peel + difficulty metric
+- `scripts/lib/completion.mjs` — `designSolvable` (constructive solvability + overlap removal)
+- `scripts/lib/build-level.mjs` — `buildLevel` end-to-end + `levelToBlock`
+- `scripts/build-all.mjs` — batch build + safe install into `lib/arrowLevels.js`
+- `lib/arrowLevels.js` — level data + game rule (`canArrowEscape`, `getArrowCells`, `solve`)
+
+## Constraints / gotchas
+- Never ship a level that fails `canArrowEscape`-solvability or has overlaps — `build-all.mjs` refuses to write if any level fails, and restores the `.bak` if the reloaded file regresses.
+- `points[0]` = tail, `points[last]` = arrowhead tip; reversing `points` flips the head. Coordinates are grid intersections.
+- Hand-crafted levels 1–99 are high-quality; rebuilding them from low-res refs can *reduce* line accuracy. Prefer building only new/broken levels unless a full rebuild is explicitly requested.

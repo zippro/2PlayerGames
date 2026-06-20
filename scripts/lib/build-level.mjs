@@ -1,0 +1,48 @@
+// ── build-level.mjs ────────────────────────────────────────────────────────
+// Reference image → complete, guaranteed-solvable, overlap-free level.
+//   trace (lines) → designSolvable (constructive reverse-peel) → difficulty + similarity.
+import { loadGray, inkThreshold, calibrateGrid, detectEdgesRobust, segment } from './trace-core.mjs';
+import { designSolvable } from './completion.mjs';
+import { difficulty } from './orient-solver.mjs';
+
+export async function buildLevel(refPng, id, gridW=null, gridH=null, opts={}){
+  const t0 = Date.now();
+  const img = await loadGray(refPng);
+  const thr = inkThreshold(img.g);
+  const gridThr = Math.min(thr, 130);
+  const grid = calibrateGrid(img, gridThr, gridW, gridH);
+  const edges = detectEdgesRobust(img, grid, gridThr, opts.faint ? thr : gridThr);
+  const tracedPaths = segment(edges, grid);
+  const tracedArrows = tracedPaths.map((p,i)=>({ id:'t'+i, points:p }));
+
+  const design = designSolvable(tracedArrows, grid.gridW, grid.gridH);
+
+  // similarity: IoU of final-level edges vs detected reference edges
+  const edgeSet = (arrows)=>{ const H=new Set(),V=new Set();
+    for(const a of arrows){ const p=a.points; for(let i=0;i<p.length-1;i++){ let[x1,y1]=p[i];const[x2,y2]=p[i+1];const dx=Math.sign(x2-x1),dy=Math.sign(y2-y1);
+      while(x1!==x2||y1!==y2){ if(dx!==0)H.add(Math.min(x1,x1+dx)+','+y1); else V.add(x1+','+Math.min(y1,y1+dy)); x1+=dx;y1+=dy; } } } return {H,V}; };
+  const fin = edgeSet(design.arrows);
+  let inter=0, uni=0;
+  for (const s of ['H','V']){ const all=new Set([...edges[s],...fin[s]]); for(const k of all){ const a=edges[s].has(k),b=fin[s].has(k); if(a&&b)inter++; if(a||b)uni++; } }
+  const similarity = uni? inter/uni : 1;
+
+  const diff = difficulty(design.arrows, grid.gridW, grid.gridH, new Uint8Array(design.arrows.length));
+  const drops = design.edits.filter(e=>e.op.startsWith('drop')).length;
+  const trims = design.edits.filter(e=>e.op.includes('trim')||e.op==='shorten').length;
+
+  const level = { id, gridW: grid.gridW, gridH: grid.gridH, arrows: design.arrows };
+  const report = {
+    id, grid:`${grid.gridW}x${grid.gridH}`, gridProvided: !!(gridW&&gridH),
+    tracedArrows: tracedArrows.length, finalArrows: design.arrows.length,
+    drops, trims, similarity:+(similarity*100).toFixed(1),
+    difficulty: diff.score, band: diff.band,
+    ms: Date.now()-t0, status: drops===0 ? 'faithful' : (similarity>=0.85 ? 'completed' : 'reworked'),
+  };
+  return { level, report };
+}
+
+// Serialize a level object to the arrowLevels.js block format.
+export function levelToBlock(level){
+  const arrows = level.arrows.map((a,i)=>`    { id: 'a${String(i+1).padStart(2,'0')}', points: [${a.points.map(p=>`[${p[0]},${p[1]}]`).join(', ')}] },`).join('\n');
+  return `  // ── Level ${level.id} — ${level.gridW}×${level.gridH}, ${level.arrows.length} arrows (auto-built) ──\n  { id: ${level.id}, gridW: ${level.gridW}, gridH: ${level.gridH}, arrows: [\n${arrows}\n  ]},`;
+}
