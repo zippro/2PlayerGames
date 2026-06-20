@@ -15,7 +15,15 @@ export async function buildLevel(refPng, id, gridW=null, gridH=null, opts={}){
   const tracedPaths = segment(edges, grid);
   const tracedArrows = tracedPaths.map((p,i)=>({ id:'t'+i, points:p }));
 
-  const design = designSolvable(tracedArrows, grid.gridW, grid.gridH);
+  // the connecting edge (gx1,gy1)->(gx2,gy2) counts as a real missed line only if it reads dark
+  // along most of its length (the 5/7 rule), so arrowhead-tip bleed doesn't trigger a merge
+  const lenient = Math.min(185, thr + 30);
+  const gapDark = (gx1,gy1,gx2,gy2)=>{ const px1=grid.ox+gx1*grid.cell,py1=grid.oy+gy1*grid.cell,px2=grid.ox+gx2*grid.cell,py2=grid.oy+gy2*grid.cell;
+    const vert = gx1===gx2; let dc=0;
+    for(let i=1;i<8;i++){ const t=i/8,px=px1+(px2-px1)*t,py=py1+(py2-py1)*t; let f=false;
+      for(let d=-2;d<=2;d++){ if(vert?img.at(px+d,py)<lenient:img.at(px,py+d)<lenient){f=true;break;} } if(f)dc++; }
+    return dc>=5; };
+  const design = designSolvable(tracedArrows, grid.gridW, grid.gridH, { gapDark });
 
   // similarity: IoU of final-level edges vs detected reference edges
   const edgeSet = (arrows)=>{ const H=new Set(),V=new Set();
