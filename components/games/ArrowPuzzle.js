@@ -294,21 +294,22 @@ function insetTail(vPts) {
 }
 
 // Inset tip so stroke path ends at arrowhead base, not tip
-function insetTipForArrowhead(vPts, cs, zf = 1) {
+function insetTipForArrowhead(vPts, cs, zf = 1, isDaily = false) {
   const ti = vPts.length - 1;
   if (ti < 1) return;
   const dx = vPts[ti][0] - vPts[ti - 1][0];
   const dy = vPts[ti][1] - vPts[ti - 1][1];
   const len = Math.sqrt(dx * dx + dy * dy);
   if (len > 0.01) {
-    const headInset = Math.min(cs * 0.48, Math.max(3 / zf, cs * 0.34)) / cs;
+    // Daily levels use bigger heads; regular levels keep their original 0.25 inset.
+    const headInset = (isDaily ? Math.min(cs * 0.48, Math.max(3 / zf, cs * 0.34)) : Math.max(5 / zf, cs * 0.25)) / cs;
     vPts[ti] = [vPts[ti][0] - (dx / len) * headInset, vPts[ti][1] - (dy / len) * headInset];
   }
 }
 
 // Compute arrowhead polygon points (points along the final drawn segment,
 // matching getEscapeDir so the head always shows the true escape direction)
-function computeArrowhead(vPts, cs, zf = 1) {
+function computeArrowhead(vPts, cs, zf = 1, isDaily = false) {
   const tip = vPts[vPts.length - 1];
   let ndx = 0, ndy = 0;
   if (vPts.length >= 2) {
@@ -321,8 +322,9 @@ function computeArrowhead(vPts, cs, zf = 1) {
   }
   const tipX = tip[0] * cs;
   const tipY = tip[1] * cs;
-  const hL = Math.min(cs * 0.50, Math.max(3 / zf, cs * 0.34));   // bigger heads (0.34 len / 0.24 half-width) so the arrowhead reads clearly
-  const hW = Math.min(cs * 0.34, Math.max(2.4 / zf, cs * 0.24));
+  // Daily: bigger heads (0.34/0.24) so they read on small cells. Regular: original 0.25/0.17.
+  const hL = isDaily ? Math.min(cs * 0.50, Math.max(3 / zf, cs * 0.34)) : Math.max(5 / zf, cs * 0.25);
+  const hW = isDaily ? Math.min(cs * 0.34, Math.max(2.4 / zf, cs * 0.24)) : Math.max(3.5 / zf, cs * 0.17);
   return {
     tipX, tipY, ndx, ndy, hL, hW,
     points: `${tipX},${tipY} ${tipX - ndx * hL + ndy * hW},${tipY - ndy * hL - ndx * hW} ${tipX - ndx * hL - ndy * hW},${tipY - ndy * hL + ndx * hW}`,
@@ -1141,11 +1143,12 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
     // CSS-scaled by `zoom`, so the floor is small + divided by zoom → it only binds when cells
     // get truly tiny; otherwise the proportional term (cs*0.18) wins → always ~18%, never fat.
     const zf = Math.max(1, zoom);
-    // Thickness = proportional 22% of the visible cell (the originals' weight), with only a tiny
-    // floor so it never disappears and a 30% cap so it never looks fat. Lines look bold-but-clean
-    // when the CELLS are big enough (daily uses big cells / small grid for exactly this) — a big
-    // absolute floor on small cells just makes fat, cramped lines, so we don't do that anymore.
-    const strokeW = Math.min(cs * 0.30, Math.max(2.5 / zf, cs * 0.22));
+    const isDaily = !!activeDailyDate;
+    // Daily levels use a slightly bolder line (22%, capped 30%) to suit their big cells; regular
+    // levels keep their original 18% weight so levels 1-200 render exactly as before.
+    const strokeW = isDaily
+      ? Math.min(cs * 0.30, Math.max(2.5 / zf, cs * 0.22))
+      : Math.max(3 / zf, cs * 0.18);
     const cornerR = cs * 0.22;
     const isBlockedRed = blockedRedIds.has(arrow.id);
     const ARROW_FLYING_COLOR = '#FFD700'; // golden yellow when escaping
@@ -1171,9 +1174,9 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
 
       const vPts = visiblePts.map(p => [...p]);
       insetTail(vPts);
-      insetTipForArrowhead(vPts, cs, zf);
+      insetTipForArrowhead(vPts, cs, zf, isDaily);
       const animPathD = buildArrowPath(vPts, cs, cornerR);
-      const head = computeArrowhead(vPts, cs, zf);
+      const head = computeArrowhead(vPts, cs, zf, isDaily);
 
       // Smoke puffs at the tail
       const tailPt = visiblePts[0];
@@ -1269,9 +1272,9 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
 
       const vPts = visiblePts.map(p => [...p]);
       insetTail(vPts);
-      insetTipForArrowhead(vPts, cs, zf);
+      insetTipForArrowhead(vPts, cs, zf, isDaily);
       const animPathD = buildArrowPath(vPts, cs, cornerR);
-      const head = computeArrowhead(vPts, cs, zf);
+      const head = computeArrowhead(vPts, cs, zf, isDaily);
 
       const nearness = blockedFlyProgress <= 1 ? blockedFlyProgress : (2 - blockedFlyProgress);
       const blockedColor = nearness > 0.5 ? ARROW_BLOCKED : ARROW_COLOR;
@@ -1291,9 +1294,9 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
     const tailDirX = Math.sign(insetPts[1][0] - insetPts[0][0]);
     const tailDirY = Math.sign(insetPts[1][1] - insetPts[0][1]);
     insetPts[0] = [insetPts[0][0] + tailDirX * GAP, insetPts[0][1] + tailDirY * GAP];
-    insetTipForArrowhead(insetPts, cs, zf); // path ends at arrowhead base
+    insetTipForArrowhead(insetPts, cs, zf, isDaily); // path ends at arrowhead base
     const bodyPathD = buildArrowPath(insetPts, cs, cornerR);
-    const head = computeArrowhead(pts.map(p => [...p]), cs, zf);
+    const head = computeArrowhead(pts.map(p => [...p]), cs, zf, isDaily);
 
     // Intro animation
     const arrowIndex = currentLevel ? currentLevel.arrows.findIndex(a => a.id === arrow.id) : 0;
