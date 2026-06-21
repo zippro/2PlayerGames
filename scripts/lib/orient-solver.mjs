@@ -18,8 +18,8 @@ export function computeCells(pts, gridW) {
   const last = pts[pts.length-1]; cells.add(last[1]*gridW+last[0]);
   return cells;
 }
-// must match ESCAPE_DIST in lib/arrowLevels.js — only the next N cells ahead are checked
-export const ESCAPE_DIST = 4;
+// must match ESCAPE_DIST in lib/arrowLevels.js — full corridor (blocked by anything in path)
+export const ESCAPE_DIST = 99;
 export function computeEscRay(pts, gridW, gridH) {
   const tip = pts[pts.length-1], prev = pts[pts.length-2];
   const dx = Math.sign(tip[0]-prev[0]), dy = Math.sign(tip[1]-prev[1]);

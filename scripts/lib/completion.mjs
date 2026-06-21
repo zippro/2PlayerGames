@@ -121,12 +121,20 @@ export function defragment(arrowsIn, onlyShort=true){
   return arrows;
 }
 
-const ESCAPE_DIST = 4;   // must match lib/arrowLevels.js
+const ESCAPE_DIST = 99;   // full corridor (>= any grid dim) — an arrow is blocked by ANYTHING
+                          // in its full path, so it never flies over another arrow or itself
 const rayToEdge = (points, gridW, gridH) => {
   const tip=points[points.length-1], prev=points[points.length-2];
   const dx=Math.sign(tip[0]-prev[0]), dy=Math.sign(tip[1]-prev[1]); const ray=[];
   let cx=tip[0]+dx, cy=tip[1]+dy; for(let d=0; d<ESCAPE_DIST && cx>=0&&cy>=0&&cx<gridW&&cy<gridH; d++){ ray.push(K(cx,cy)); cx+=dx; cy+=dy; } return ray;
 };
+// ordered cells of a path
+function expandCells(points){ const cells=[]; for(let i=0;i<points.length-1;i++){ let[x1,y1]=points[i]; const[x2,y2]=points[i+1]; const dx=Math.sign(x2-x1),dy=Math.sign(y2-y1);
+  while(x1!==x2||y1!==y2){ cells.push([x1,y1]); x1+=dx;y1+=dy; } } cells.push([...points[points.length-1]]); return cells; }
+// split a path at a given cell, dropping that one cell → keeps both pieces (≥1 length each)
+function splitAtCell(points, clashKey){ const cells=expandCells(points); const idx=cells.findIndex(c=>K(c[0],c[1])===clashKey); if(idx<0)return [];
+  const out=[]; const before=cells.slice(0,idx), after=cells.slice(idx+1);
+  if(before.length>=2) out.push(simplifyPts(before)); if(after.length>=2) out.push(simplifyPts(after)); return out; }
 const distToEdge = (points,gridW,gridH)=> rayToEdge(points,gridW,gridH).length;
 // a path is simple if it never revisits a cell
 function isSimple(points){ const seen=new Set(); for(let i=0;i<points.length-1;i++){ let[x1,y1]=points[i]; const[x2,y2]=points[i+1]; const dx=Math.sign(x2-x1),dy=Math.sign(y2-y1);
@@ -201,10 +209,18 @@ export function designSolvable(arrowsIn, gridW, gridH, opts={}){
     const reshape = (B, atStart)=>{ const np = atStart ? shortenTail(B.points) : shortenTail([...B.points].reverse());
       const fixed = atStart ? np : (np? [...np].reverse() : null);
       if(fixed){ for(const cc of B.cells) if(occ.get(cc)===B) occ.delete(cc); B.points=fixed; recell(B); for(const cc of B.cells) occ.set(cc,B); return true; } return false; };
-    if (best && best.others.length){            // open the corridor: trim a blocker whose endpoint sits in the ray
+    if (best && best.others.length){            // open the corridor at the FIRST blocking cell
       const c = best.others[0]; const B = occ.get(c);
+      // if c is B's tail/tip endpoint → trim it (cheap). Otherwise SPLIT B at c, keeping BOTH
+      // pieces (only one cell is lost) — this preserves density instead of dropping a whole arrow.
+      let done=false;
       for (const atStart of [true,false]){ const e = atStart? B.points[0] : B.points[B.points.length-1];
-        if (K(e[0],e[1])===c && lenOf(B.points)>=1 && reshape(B,atStart)){ edits.push({op:'shorten',id:B.id}); acted=true; break; } }
+        if (K(e[0],e[1])===c && reshape(B,atStart)){ edits.push({op:'shorten',id:B.id}); done=true; break; } }
+      if (!done){ const pieces = splitAtCell(B.points, c);
+        rmArrow(B); remaining.splice(remaining.indexOf(B),1);
+        for (const pp of pieces){ const na={ id:B.id, points:pp, cells:cellsOf(pp) }; remaining.push(na); for(const cc of na.cells) occ.set(cc,na); }
+        edits.push({op:'split',id:B.id}); done=true; }
+      acted=done;
     } else if (best && best.self){               // self-enclosing arrow: shorten it until it points out
       const B=best.a; if(lenOf(B.points)>=2 && (reshape(B,true)||reshape(B,false))){ edits.push({op:'unloop',id:B.id}); acted=true; }
     }
