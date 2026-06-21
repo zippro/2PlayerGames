@@ -301,7 +301,7 @@ function insetTipForArrowhead(vPts, cs, zf = 1) {
   const dy = vPts[ti][1] - vPts[ti - 1][1];
   const len = Math.sqrt(dx * dx + dy * dy);
   if (len > 0.01) {
-    const headInset = Math.min(cs * 0.45, Math.max(6 / zf, cs * 0.27)) / cs;
+    const headInset = Math.min(cs * 0.48, Math.max(3 / zf, cs * 0.34)) / cs;
     vPts[ti] = [vPts[ti][0] - (dx / len) * headInset, vPts[ti][1] - (dy / len) * headInset];
   }
 }
@@ -321,8 +321,8 @@ function computeArrowhead(vPts, cs, zf = 1) {
   }
   const tipX = tip[0] * cs;
   const tipY = tip[1] * cs;
-  const hL = Math.min(cs * 0.45, Math.max(6 / zf, cs * 0.27));   // absolute floor → heads stay bold on big grids, cap → never fat
-  const hW = Math.min(cs * 0.34, Math.max(4 / zf, cs * 0.19));
+  const hL = Math.min(cs * 0.50, Math.max(3 / zf, cs * 0.34));   // bigger heads (0.34 len / 0.24 half-width) so the arrowhead reads clearly
+  const hW = Math.min(cs * 0.34, Math.max(2.4 / zf, cs * 0.24));
   return {
     tipX, tipY, ndx, ndy, hL, hW,
     points: `${tipX},${tipY} ${tipX - ndx * hL + ndy * hW},${tipY - ndy * hL - ndx * hW} ${tipX - ndx * hL - ndy * hW},${tipY - ndy * hL + ndx * hW}`,
@@ -1141,11 +1141,11 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
     // CSS-scaled by `zoom`, so the floor is small + divided by zoom → it only binds when cells
     // get truly tiny; otherwise the proportional term (cs*0.18) wins → always ~18%, never fat.
     const zf = Math.max(1, zoom);
-    // Thickness = proportional 22%, but with an ABSOLUTE floor (~5.5px) so lines on big grids /
-    // small cells never thin out to hairlines, AND a 40%-of-cell cap so they can't fatten enough to
-    // merge on dense boards. Big-grid daily → floor wins (bold); small levels → ratio wins (bold);
-    // dense small-cell levels → cap protects them. All ÷zoom so on-screen weight is constant.
-    const strokeW = Math.min(cs * 0.40, Math.max(5.5 / zf, cs * 0.22));
+    // Thickness = proportional 22% of the visible cell (the originals' weight), with only a tiny
+    // floor so it never disappears and a 30% cap so it never looks fat. Lines look bold-but-clean
+    // when the CELLS are big enough (daily uses big cells / small grid for exactly this) — a big
+    // absolute floor on small cells just makes fat, cramped lines, so we don't do that anymore.
+    const strokeW = Math.min(cs * 0.30, Math.max(2.5 / zf, cs * 0.22));
     const cornerR = cs * 0.22;
     const isBlockedRed = blockedRedIds.has(arrow.id);
     const ARROW_FLYING_COLOR = '#FFD700'; // golden yellow when escaping

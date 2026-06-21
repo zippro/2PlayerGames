@@ -77,15 +77,17 @@ function dirIndex(dx, dy) {
 // "chunky/touching" look came from packing big cells DENSELY (~67%); at ~52% the same big cells read
 // as bold wires with clear lanes. A bigger grid (44×54) gives fine THIN lines (too thin); these
 // moderate grids fit the screen whole while letting each wire be thick and well-separated.
-// Big grids (many arrows) at LOW density (wide lanes). Line thickness no longer depends on cell
-// size — ArrowPuzzle.js floors the stroke at ~5.5px — so even these big grids render BOLD wires.
-// Low density keeps the bold lines from merging: arrows sit ~2 cells apart with clear gaps.
+// BIG CELLS (small grid) + LOW density. Big cells (~24-28px) make the proportional 22% stroke read
+// as a clean bold line (not fat), give the arrowheads room to look big, and make the gaps between
+// arrows wide. Low density (~45%) adds even more lane. This is the originals' look (cf. L8). The
+// cost is fewer arrows/day — bold+clean+big-heads needs big cells, which a screen can only fit so
+// many of. Do NOT enlarge the grid to add arrows without re-checking thickness/heads/gaps.
 const TIERS = {
-  E:  { label: 'Easy',      gridW: 38, gridH: 48, dens: 0.56 },
-  M:  { label: 'Medium',    gridW: 40, gridH: 50, dens: 0.58 },
-  H:  { label: 'Hard',      gridW: 42, gridH: 52, dens: 0.60 },
-  VH: { label: 'Very Hard', gridW: 44, gridH: 54, dens: 0.62 },
-  K:  { label: 'Kabus',     gridW: 46, gridH: 56, dens: 0.64 },
+  E:  { label: 'Easy',      gridW: 26, gridH: 32, dens: 0.52 },
+  M:  { label: 'Medium',    gridW: 28, gridH: 34, dens: 0.52 },
+  H:  { label: 'Hard',      gridW: 30, gridH: 36, dens: 0.54 },
+  VH: { label: 'Very Hard', gridW: 32, gridH: 38, dens: 0.54 },
+  K:  { label: 'Kabus',     gridW: 34, gridH: 40, dens: 0.56 },
 };
 
 // Hard-leaning fortnightly rhythm — most days are Hard / Very-Hard / Kabus,
