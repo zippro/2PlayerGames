@@ -177,13 +177,14 @@ function genMaze(gridW, gridH, rng, density, longChance, longMax) {
     let sx, sy, tries = 0;
     do { sx = Math.floor(rng() * gridW); sy = Math.floor(rng() * gridH); tries++; } while (used.has(`${sx},${sy}`) && tries < 60);
     if (used.has(`${sx},${sy}`)) { misses++; continue; }
-    const maxLen = rng() < longChance ? 12 + Math.floor(rng() * longMax) : 3 + Math.floor(rng() * 8);
+    const maxLen = rng() < longChance ? 14 + Math.floor(rng() * longMax) : 5 + Math.floor(rng() * 9);
     const pts = [[sx, sy]]; used.add(`${sx},${sy}`); let cx = sx, cy = sy, dir = null;
     for (let i = 0; i < maxLen; i++) {
       const opts = [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([dx, dy]) => free(cx + dx, cy + dy));
       if (!opts.length) break;
       const straight = dir && opts.find(([dx, dy]) => dx === dir[0] && dy === dir[1]);
-      const pick = (straight && rng() < 0.55) ? straight : opts[Math.floor(rng() * opts.length)];
+      // strong straight bias → long clean runs like the original levels (not jittery wandering)
+      const pick = (straight && rng() < 0.85) ? straight : opts[Math.floor(rng() * opts.length)];
       cx += pick[0]; cy += pick[1]; pts.push([cx, cy]); used.add(`${cx},${cy}`); dir = pick;
     }
     if (pts.length < 2) { misses++; continue; }
