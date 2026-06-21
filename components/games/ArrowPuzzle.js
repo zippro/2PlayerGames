@@ -294,21 +294,21 @@ function insetTail(vPts) {
 }
 
 // Inset tip so stroke path ends at arrowhead base, not tip
-function insetTipForArrowhead(vPts, cs) {
+function insetTipForArrowhead(vPts, cs, zf = 1) {
   const ti = vPts.length - 1;
   if (ti < 1) return;
   const dx = vPts[ti][0] - vPts[ti - 1][0];
   const dy = vPts[ti][1] - vPts[ti - 1][1];
   const len = Math.sqrt(dx * dx + dy * dy);
   if (len > 0.01) {
-    const headInset = Math.max(4, cs * 0.25) / cs;
+    const headInset = Math.max(5 / zf, cs * 0.25) / cs;
     vPts[ti] = [vPts[ti][0] - (dx / len) * headInset, vPts[ti][1] - (dy / len) * headInset];
   }
 }
 
 // Compute arrowhead polygon points (points along the final drawn segment,
 // matching getEscapeDir so the head always shows the true escape direction)
-function computeArrowhead(vPts, cs) {
+function computeArrowhead(vPts, cs, zf = 1) {
   const tip = vPts[vPts.length - 1];
   let ndx = 0, ndy = 0;
   if (vPts.length >= 2) {
@@ -321,8 +321,8 @@ function computeArrowhead(vPts, cs) {
   }
   const tipX = tip[0] * cs;
   const tipY = tip[1] * cs;
-  const hL = Math.max(4, cs * 0.25);   // smaller floor → arrowheads aren't fat on big (tiny-cell) boards
-  const hW = Math.max(3, cs * 0.17);
+  const hL = Math.max(5 / zf, cs * 0.25);   // floors ÷ zoom → heads stay proportional when zoomed in
+  const hW = Math.max(3.5 / zf, cs * 0.17);
   return {
     tipX, tipY, ndx, ndy, hL, hW,
     points: `${tipX},${tipY} ${tipX - ndx * hL + ndy * hW},${tipY - ndy * hL - ndx * hW} ${tipX - ndx * hL - ndy * hW},${tipY - ndy * hL + ndx * hW}`,
@@ -1135,7 +1135,10 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
     const isFlying = flyingId === arrow.id;
     const isShaking = shakeArrow === arrow.id;
     const isBlockedFlying = blockedFlyId === arrow.id;
-    const strokeW = Math.max(3, cs * 0.18);
+    // floors are divided by zoom: the board is CSS-scaled by `zoom`, so a fixed px floor
+    // would get fattened on zoomed-in big boards. Dividing keeps the VISUAL min constant.
+    const zf = Math.max(1, zoom);
+    const strokeW = Math.max(3 / zf, cs * 0.18);
     const cornerR = cs * 0.22;
     const isBlockedRed = blockedRedIds.has(arrow.id);
     const ARROW_FLYING_COLOR = '#FFD700'; // golden yellow when escaping
@@ -1161,9 +1164,9 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
 
       const vPts = visiblePts.map(p => [...p]);
       insetTail(vPts);
-      insetTipForArrowhead(vPts, cs);
+      insetTipForArrowhead(vPts, cs, zf);
       const animPathD = buildArrowPath(vPts, cs, cornerR);
-      const head = computeArrowhead(vPts, cs);
+      const head = computeArrowhead(vPts, cs, zf);
 
       // Smoke puffs at the tail
       const tailPt = visiblePts[0];
@@ -1259,9 +1262,9 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
 
       const vPts = visiblePts.map(p => [...p]);
       insetTail(vPts);
-      insetTipForArrowhead(vPts, cs);
+      insetTipForArrowhead(vPts, cs, zf);
       const animPathD = buildArrowPath(vPts, cs, cornerR);
-      const head = computeArrowhead(vPts, cs);
+      const head = computeArrowhead(vPts, cs, zf);
 
       const nearness = blockedFlyProgress <= 1 ? blockedFlyProgress : (2 - blockedFlyProgress);
       const blockedColor = nearness > 0.5 ? ARROW_BLOCKED : ARROW_COLOR;
@@ -1281,9 +1284,9 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
     const tailDirX = Math.sign(insetPts[1][0] - insetPts[0][0]);
     const tailDirY = Math.sign(insetPts[1][1] - insetPts[0][1]);
     insetPts[0] = [insetPts[0][0] + tailDirX * GAP, insetPts[0][1] + tailDirY * GAP];
-    insetTipForArrowhead(insetPts, cs); // path ends at arrowhead base
+    insetTipForArrowhead(insetPts, cs, zf); // path ends at arrowhead base
     const bodyPathD = buildArrowPath(insetPts, cs, cornerR);
-    const head = computeArrowhead(pts.map(p => [...p]), cs);
+    const head = computeArrowhead(pts.map(p => [...p]), cs, zf);
 
     // Intro animation
     const arrowIndex = currentLevel ? currentLevel.arrows.findIndex(a => a.id === arrow.id) : 0;
