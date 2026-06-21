@@ -3,15 +3,68 @@
 import { useState, useCallback, useEffect, useRef, useMemo } from 'react';
 import { sounds, vibrate } from '@/lib/sounds';
 import { LEVELS, canArrowEscape, getEscapeDir, getArrowCells, solve, getLegalMoves, getBlockerDistance } from '@/lib/arrowLevels';
+import { hasDailyChallenge, fetchDailyChallenge, CHALLENGE_MONTHS, loadDailyProgress, saveDailyProgress } from '@/lib/dailyChallenges';
+import { FLAGS, renderFlag, loadProfile, saveProfile } from '@/lib/leagueProfile';
+import { LEAGUE_TIERS, getCurrentWeekId, getWeekTimeRemaining, loadLeagueData, saveLeagueData, addArrows, getLeaderboard } from '@/lib/leagueSystem';
 
 // ─── Constants ───
 const PROGRESS_KEY = 'arrow-escape-progress';
 const MAX_HEARTS = 3;
 const STARTING_HINTS = 3;
-const ARROW_COLOR = '#1a1a2e';
+
+// ─── Theme system ───
+const THEMES = {
+  light: {
+    bg: '#F4F1FA',
+    fg: '#1a1a2e',
+    cardBg: 'rgba(255,255,255,0.85)',
+    cardBorder: 'rgba(0,0,0,0.08)',
+    subtle: 'rgba(0,0,0,0.03)',
+    subtleBorder: 'rgba(0,0,0,0.06)',
+    muted: '#6b6b80',
+    divider: 'rgba(0,0,0,0.10)',
+    dotColor: 'rgba(0,0,0,0.20)',
+    buttonBg: 'rgba(74,108,247,0.08)',
+    progressBg: 'rgba(0,0,0,0.08)',
+    progressFill: 'rgba(74,108,247,0.25)',
+    completedBg: 'rgba(80,200,120,0.08)',
+    completedBorder: 'rgba(80,200,120,0.30)',
+    lockedBg: 'rgba(0,0,0,0.03)',
+    lockedBorder: 'rgba(0,0,0,0.06)',
+    winTextShadow: '0 2px 20px rgba(75,108,247,0.4), 0 0 40px rgba(123,94,247,0.3)',
+    recordCardBg: 'linear-gradient(135deg, rgba(245,240,235,0.95) 0%, rgba(240,235,228,0.9) 100%)',
+    recordCardText: '#2d2b3a',
+    navInactive: '#8e8ea0',
+    sectionTitle: '#5B4CC4',
+  },
+  dark: {
+    bg: '#0f0f1a',
+    fg: '#e8e6f0',
+    cardBg: 'rgba(26,26,46,0.85)',
+    cardBorder: 'rgba(255,255,255,0.08)',
+    subtle: 'rgba(255,255,255,0.04)',
+    subtleBorder: 'rgba(255,255,255,0.06)',
+    muted: '#8e8ea0',
+    divider: 'rgba(255,255,255,0.10)',
+    dotColor: 'rgba(255,255,255,0.15)',
+    buttonBg: 'rgba(255,255,255,0.08)',
+    progressBg: 'rgba(255,255,255,0.08)',
+    progressFill: 'rgba(255,255,255,0.2)',
+    completedBg: 'rgba(80,200,120,0.10)',
+    completedBorder: 'rgba(80,200,120,0.30)',
+    lockedBg: 'rgba(255,255,255,0.03)',
+    lockedBorder: 'rgba(255,255,255,0.05)',
+    winTextShadow: '0 2px 30px rgba(75,108,247,0.6), 0 0 60px rgba(123,94,247,0.4)',
+    recordCardBg: 'linear-gradient(135deg, rgba(30,30,52,0.95) 0%, rgba(24,24,42,0.9) 100%)',
+    recordCardText: '#fff',
+    navInactive: '#666680',
+    sectionTitle: '#7B5EF7',
+  },
+};
+const THEME_KEY = 'arrow-puzzle-theme';
+
 const ARROW_BLOCKED = '#E74C3C';
 const ARROW_HINT = '#FFD700';
-const BG_COLOR = '#F4F1FA';
 
 // ─── Animation timing constants ───
 const EXTRACT_DURATION_MS = 1200;
@@ -24,8 +77,122 @@ const HINT_DURATION_MS = 2500;
 const CLUE_IDLE_MS = 4000;
 const SNAKE_HEAD_SPEED = 1.3;  // head leads by 30%
 const SNAKE_TAIL_SPEED = 0.7;  // tail lags by 30%
-const GAP = 0.2;               // cell gap at arrow ends
+const GAP = 0.05;              // cell gap at arrow ends (small = longer arrows, covers dots)
 const BLOCKER_GAP = 0.3;       // gap before blocker in blocked animation
+
+// ─── Confetti launcher (imperative DOM — persists across React phase changes) ───
+function launchConfetti() {
+  // Inject keyframes if not already
+  if (!document.getElementById('confetti-burst-style')) {
+    const style = document.createElement('style');
+    style.id = 'confetti-burst-style';
+    style.textContent = `
+      @keyframes confettiBurstUp {
+        0% { opacity: 1; }
+        100% { opacity: 0.8; }
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  const container = document.createElement('div');
+  container.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:9999;overflow:hidden;perspective:800px';
+  document.body.appendChild(container);
+
+  const colors = ['#FF6B6B','#4ECDC4','#FFE66D','#7B5EF7','#FF8A5C','#50C878','#4A6CF7','#FF4081','#00E5FF','#FFB800'];
+  const particles = [];
+  const GRAVITY = 350; // px/s²
+
+  for (let i = 0; i < 210; i++) {
+    const side = i < 105 ? 'left' : 'right';
+    const angle = side === 'left'
+      ? (-30 - Math.random() * 60) * (Math.PI / 180)
+      : (-90 - Math.random() * 60) * (Math.PI / 180);
+    const power = 300 + Math.random() * 400;
+    const startXpx = side === 'left'
+      ? window.innerWidth * (0.03 + Math.random() * 0.08)
+      : window.innerWidth * (0.89 + Math.random() * 0.08);
+    const startYpx = window.innerHeight * (0.92 + Math.random() * 0.08);
+
+    const el = document.createElement('div');
+    const size = 5 + Math.random() * 8;
+    const shape = Math.random() > 0.35 ? 'rect' : 'circle';
+    el.style.cssText = `
+      position:absolute;left:${startXpx}px;top:${startYpx}px;
+      width:${size}px;height:${shape === 'rect' ? size * 1.6 : size}px;
+      border-radius:${shape === 'circle' ? '50%' : '2px'};
+      background:${colors[Math.floor(Math.random() * colors.length)]};
+      transform-style:preserve-3d;opacity:0;will-change:transform,opacity;
+    `;
+    container.appendChild(el);
+
+    particles.push({
+      el,
+      x: startXpx, y: startYpx,
+      vx: Math.cos(angle) * power,
+      vy: Math.sin(angle) * power,
+      rx: 0, ry: 0, rz: 0,
+      rxSpeed: 200 + Math.random() * 400,
+      rySpeed: 200 + Math.random() * 400,
+      rzSpeed: 100 + Math.random() * 300,
+      delay: Math.random() * 0.3,
+      started: false,
+      opacity: 1,
+    });
+  }
+
+  const startTime = performance.now();
+  let lastTime = startTime;
+  let rafId;
+
+  function tick(now) {
+    const elapsed = (now - startTime) / 1000;
+    const dt = Math.min((now - lastTime) / 1000, 0.05); // real dt, capped at 50ms
+    lastTime = now;
+    let anyAlive = false;
+
+    for (const p of particles) {
+      if (elapsed < p.delay) { anyAlive = true; continue; }
+      if (!p.started) { p.started = true; p.el.style.opacity = '1'; }
+
+      const t = elapsed - p.delay;
+      p.vy += GRAVITY * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vx *= (1 - 0.5 * dt); // air resistance
+
+      p.rx += p.rxSpeed * dt;
+      p.ry += p.rySpeed * dt;
+      p.rz += p.rzSpeed * dt;
+
+      // Fade out: short display then fade
+      if (t > 3.5) p.opacity = Math.max(0, 1 - (t - 3.5) / 1.5);
+
+      if (p.y > window.innerHeight + 100 || p.opacity <= 0) {
+        p.el.style.display = 'none';
+        continue;
+      }
+
+      anyAlive = true;
+      p.el.style.transform = `translate3d(${p.x - parseFloat(p.el.style.left)}px,${p.y - parseFloat(p.el.style.top)}px,0) rotateX(${p.rx}deg) rotateY(${p.ry}deg) rotateZ(${p.rz}deg)`;
+      p.el.style.opacity = String(p.opacity);
+    }
+
+    if (anyAlive) {
+      rafId = requestAnimationFrame(tick);
+    } else {
+      container.remove();
+    }
+  }
+
+  rafId = requestAnimationFrame(tick);
+
+  // Safety cleanup
+  setTimeout(() => {
+    cancelAnimationFrame(rafId);
+    container.remove();
+  }, 12000);
+}
 
 // ─── Persistence ───
 function loadProgress() {
@@ -134,24 +301,28 @@ function insetTipForArrowhead(vPts, cs) {
   const dy = vPts[ti][1] - vPts[ti - 1][1];
   const len = Math.sqrt(dx * dx + dy * dy);
   if (len > 0.01) {
-    const headInset = Math.max(9, cs * 0.25) / cs;
+    const headInset = Math.max(4, cs * 0.25) / cs;
     vPts[ti] = [vPts[ti][0] - (dx / len) * headInset, vPts[ti][1] - (dy / len) * headInset];
   }
 }
 
-// Compute arrowhead polygon points
+// Compute arrowhead polygon points (points along the final drawn segment,
+// matching getEscapeDir so the head always shows the true escape direction)
 function computeArrowhead(vPts, cs) {
   const tip = vPts[vPts.length - 1];
-  const prev = vPts[vPts.length - 2];
-  const dx = tip[0] - prev[0];
-  const dy = tip[1] - prev[1];
-  const len = Math.sqrt(dx * dx + dy * dy);
-  const ndx = len > 0 ? dx / len : 0;
-  const ndy = len > 0 ? dy / len : 0;
+  let ndx = 0, ndy = 0;
+  if (vPts.length >= 2) {
+    const prev = vPts[vPts.length - 2];
+    const dx = tip[0] - prev[0];
+    const dy = tip[1] - prev[1];
+    const len = Math.sqrt(dx * dx + dy * dy);
+    ndx = len > 0 ? dx / len : 0;
+    ndy = len > 0 ? dy / len : 0;
+  }
   const tipX = tip[0] * cs;
   const tipY = tip[1] * cs;
-  const hL = Math.max(9, cs * 0.25);
-  const hW = Math.max(6, cs * 0.17);
+  const hL = Math.max(4, cs * 0.25);   // smaller floor → arrowheads aren't fat on big (tiny-cell) boards
+  const hW = Math.max(3, cs * 0.17);
   return {
     tipX, tipY, ndx, ndy, hL, hW,
     points: `${tipX},${tipY} ${tipX - ndx * hL + ndy * hW},${tipY - ndy * hL - ndx * hW} ${tipX - ndx * hL - ndy * hW},${tipY - ndy * hL + ndx * hW}`,
@@ -161,14 +332,16 @@ function computeArrowhead(vPts, cs) {
 // ─── Hearts display ───
 function HeartsHUD({ hearts, maxHearts, regenTimeLeft }) {
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
+    <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
       {Array.from({ length: maxHearts }, (_, i) => (
-        <span key={i} style={{
-          fontSize: 16,
-          filter: i < hearts ? 'none' : 'grayscale(1) opacity(0.25)',
+        <svg key={i} width="18" height="18" viewBox="0 0 24 24" style={{
           transition: 'all 0.3s ease',
-          transform: i < hearts ? 'scale(1)' : 'scale(0.8)',
-        }}>❤️</span>
+          transform: i < hearts ? 'scale(1)' : 'scale(0.75)',
+          opacity: i < hearts ? 1 : 0.2,
+        }}>
+          <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"
+            fill={i < hearts ? '#E53935' : '#999'} />
+        </svg>
       ))}
       {hearts < maxHearts && regenTimeLeft > 0 && (
         <span style={{ fontSize: 9, color: '#999', fontFamily: 'var(--font-display)', marginLeft: 3 }}>
@@ -181,10 +354,32 @@ function HeartsHUD({ hearts, maxHearts, regenTimeLeft }) {
 
 // ─── Main Component ───
 export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
+  const [themeName, setThemeName] = useState(() => {
+    try { return localStorage.getItem(THEME_KEY) || 'dark'; } catch { return 'dark'; }
+  });
+  const theme = THEMES[themeName];
+  const ARROW_COLOR = theme.fg;
+  const BG_COLOR = theme.bg;
+  const toggleTheme = useCallback(() => {
+    setThemeName(prev => {
+      const next = prev === 'light' ? 'dark' : 'light';
+      try { localStorage.setItem(THEME_KEY, next); } catch {}
+      return next;
+    });
+  }, []);
   const [phase, setPhase] = useState('levelSelect');
   const [progress, setProgress] = useState(loadProgress);
   const [hearts, setHearts] = useState(MAX_HEARTS);
   const [currentLevelId, setCurrentLevelId] = useState(null);
+  const [activeDailyDate, setActiveDailyDate] = useState(null); // non-null when playing a daily challenge
+  const [dailyLevel, setDailyLevel] = useState(null); // lazily-fetched daily level data
+  const [dailyLoading, setDailyLoading] = useState(false); // fetch in progress
+  const [dailyProgress, setDailyProgress] = useState(() => loadDailyProgress());
+  const [challengeMonthIdx, setChallengeMonthIdx] = useState(() => {
+    const now = new Date();
+    const idx = CHALLENGE_MONTHS.findIndex(m => m.year === now.getFullYear() && m.month === now.getMonth() + 1);
+    return idx >= 0 ? idx : 0;
+  });
   const [arrows, setArrows] = useState([]);
   const [flyingId, setFlyingId] = useState(null);
   const [shakeArrow, setShakeArrow] = useState(null);
@@ -194,6 +389,73 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
   const [undoUsed, setUndoUsed] = useState(false);
   const [hintArrowId, setHintArrowId] = useState(null);
   const [levelComplete, setLevelComplete] = useState(false);
+  const [winCelebration, setWinCelebration] = useState(false); // board zoom-out phase
+  const [winFadeOut, setWinFadeOut] = useState(false); // fade to main screen
+  const [cameFromWin, setCameFromWin] = useState(false); // for fade-in on level select
+  const [winText, setWinText] = useState(''); // quick flash text
+  const [confetti, setConfetti] = useState([]);
+  const confettiRafRef = useRef(null);
+  const [soundEnabled, setSoundEnabled] = useState(() => {
+    try { const s = JSON.parse(localStorage.getItem('2pg_settings') || '{}'); return s.sound !== false; } catch { return true; }
+  });
+  // ─── Test mode (hidden) ───
+  const soundToggleCountRef = useRef(0);
+  const soundToggleTimerRef = useRef(null);
+  const [showTestPassword, setShowTestPassword] = useState(false);
+  const [testMode, setTestMode] = useState(() => {
+    try { return localStorage.getItem('arrow-test-mode') === 'true'; } catch { return false; }
+  });
+  const [showTestPanel, setShowTestPanel] = useState(false);
+  const savedProgressRef = useRef(null); // stores real progress while test mode is active
+
+  // ── Test mode: save/restore progress ──
+  const enterTestMode = useCallback(() => {
+    // Save current real progress
+    savedProgressRef.current = loadProgress();
+    // Reset to level 1 with all levels unlocked for testing
+    const testProgress = { completed: {}, unlocked: 1, hints: 99 };
+    setProgress(testProgress);
+    setTestMode(true);
+    localStorage.setItem('arrow-test-mode', 'true');
+  }, []);
+
+  const exitTestMode = useCallback(() => {
+    // Restore real progress
+    if (savedProgressRef.current) {
+      setProgress(savedProgressRef.current);
+      savedProgressRef.current = null;
+    } else {
+      // Fallback: reload from localStorage
+      setProgress(loadProgress());
+    }
+    setTestMode(false);
+    setShowTestPanel(false);
+    localStorage.removeItem('arrow-test-mode');
+    // Stop auto-solver if running
+    if (autoSolveRef.current) {
+      cancelAnimationFrame(autoSolveRef.current);
+      autoSolveRef.current = null;
+      setAutoSolving(false);
+      setSolveSpeed(1);
+      solveSpeedRef.current = 1;
+    }
+    // Go back to home
+    setPhase('levelSelect');
+    setSelectTab('home');
+  }, []);
+  const autoSolveRef = useRef(null);
+  const [solveSpeed, setSolveSpeed] = useState(1); // 1x, 2x, 3x
+  const solveSpeedRef = useRef(1);
+  const [autoSolving, setAutoSolving] = useState(false);
+
+  // ── On mount: if test mode was active from localStorage, save real progress and reset ──
+  useEffect(() => {
+    if (testMode && !savedProgressRef.current) {
+      savedProgressRef.current = loadProgress();
+      setProgress({ completed: {}, unlocked: 1, hints: 99 });
+    }
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const [halfwayBadge, setHalfwayBadge] = useState(false);
   const [extractProgress, setExtractProgress] = useState(0);
   const [introProgress, setIntroProgress] = useState(1); // 0→1 entrance anim
   const [blockedFlyId, setBlockedFlyId] = useState(null);
@@ -213,6 +475,8 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
   const clueTimeoutRef = useRef(null);
   const cellSizeRef = useRef(40);
   const arrowsRef = useRef([]);
+  const flyingIdRef = useRef(null);
+  const blockedFlyIdRef = useRef(null);
 
 
   // ── Cleanup RAFs and timeouts on unmount ──
@@ -221,6 +485,7 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
       if (extractRafRef.current) cancelAnimationFrame(extractRafRef.current);
       if (introRafRef.current) cancelAnimationFrame(introRafRef.current);
       if (blockedRafRef.current) cancelAnimationFrame(blockedRafRef.current);
+      if (levelTransRafRef.current) cancelAnimationFrame(levelTransRafRef.current);
       if (shakeTimeoutRef.current) clearTimeout(shakeTimeoutRef.current);
       if (clueTimeoutRef.current) clearTimeout(clueTimeoutRef.current);
     };
@@ -240,10 +505,42 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
   const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
   const pinchRef = useRef({ active: false, startDist: 0, startZoom: 1 });
   const panRef = useRef({ active: false, startX: 0, startY: 0, startPanX: 0, startPanY: 0 });
-  const MIN_ZOOM = 0.5;
+  const MIN_ZOOM = 0.8;
   const MAX_ZOOM = 3;
 
-  const currentLevel = currentLevelId ? LEVELS.find(l => l.id === currentLevelId) : null;
+  // ── Grid overlay toggle ──
+  const [showGrid, setShowGrid] = useState(false);
+  const [selectTab, setSelectTab] = useState('home');
+  const [collectionDetail, setCollectionDetail] = useState(null); // { type, ...data } for detail modal
+  // ── League state ──
+  const [leagueData, setLeagueData] = useState(() => loadLeagueData());
+  const [userProfile, setUserProfile] = useState(() => loadProfile());
+  const [showProfileModal, setShowProfileModal] = useState(false);
+  const [showLeagueInfo, setShowLeagueInfo] = useState(false);
+
+  const [leagueTimeLeft, setLeagueTimeLeft] = useState(() => getWeekTimeRemaining());
+  const [levelTransition, setLevelTransition] = useState(null); // { oldLevel, newLevel }
+  const [levelTransitionProgress, setLevelTransitionProgress] = useState(0); // 0→1 animation
+  const [levelTransitionParticles, setLevelTransitionParticles] = useState([]); // fire/smoke particles
+  const levelTransRafRef = useRef(null);
+  const [savedGameState, setSavedGameState] = useState(null); // persisted mid-game state
+
+  // ── Soft touch ripple ──
+  const [ripples, setRipples] = useState([]);
+  const rippleIdRef = useRef(0);
+  const handleBoardTap = useCallback((e) => {
+    const svg = e.currentTarget;
+    const pt = svg.createSVGPoint();
+    const rect = svg.getBoundingClientRect();
+    pt.x = (e.clientX ?? e.touches?.[0]?.clientX ?? 0);
+    pt.y = (e.clientY ?? e.touches?.[0]?.clientY ?? 0);
+    const svgPt = pt.matrixTransform(svg.getScreenCTM().inverse());
+    const id = ++rippleIdRef.current;
+    setRipples(prev => [...prev, { id, x: svgPt.x, y: svgPt.y }]);
+    setTimeout(() => setRipples(prev => prev.filter(r => r.id !== id)), 600);
+  }, []);
+
+  const currentLevel = currentLevelId ? LEVELS.find(l => l.id === currentLevelId) : (activeDailyDate ? dailyLevel : null);
 
 
 
@@ -274,6 +571,10 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
   }, [currentLevel, containerSize]);
   cellSizeRef.current = cellSize;
   arrowsRef.current = arrows;
+  flyingIdRef.current = flyingId;
+  blockedFlyIdRef.current = blockedFlyId;
+  const handleArrowTapRef = useRef(null);
+  const escapableIdsRef = useRef(new Set());
 
   // Occupied grid dots — computed from INITIAL level arrows (persists after removal)
   const occupiedDots = useMemo(() => {
@@ -298,6 +599,16 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
     return ids;
   }, [arrows, currentLevel]);
 
+  // Cells currently covered by remaining arrows (exclude flying arrow so dots appear instantly)
+  const currentArrowCells = useMemo(() => {
+    const cells = new Set();
+    for (const arrow of arrows) {
+      if (arrow.id === flyingId) continue; // dots appear instantly when arrow starts flying
+      for (const c of getArrowCells(arrow)) cells.add(c);
+    }
+    return cells;
+  }, [arrows, flyingId]);
+
   // Load level
   const loadLevel = useCallback((id) => {
     const level = LEVELS.find(l => l.id === id);
@@ -319,9 +630,40 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
     setUndoUsed(false);
     setHintArrowId(null);
     setLevelComplete(false);
+    setWinCelebration(false);
+    setConfetti([]);
     setExtractProgress(0);
+    // Auto-zoom: only for dense grids where arrows are too small
     setZoom(1);
     setPanOffset({ x: 0, y: 0 });
+    const padding = 28;
+    const availW = (containerSize.w || 400) - padding * 2;
+    const availH = (containerSize.h || 600) - 190;
+    const rawCs = Math.min(
+      Math.floor(availW / level.gridW),
+      Math.floor(availH / level.gridH),
+      52
+    );
+    const MIN_COMFORTABLE_CELL = 10;
+    const TARGET_CELL = 15;
+    if (rawCs < MIN_COMFORTABLE_CELL) {
+      const targetZoom = Math.min(TARGET_CELL / rawCs, 1.5);
+      // Smooth animated zoom-in with easing
+      const zoomDelay = 400;
+      const zoomDuration = 1200; // 1.2s smooth zoom
+      setTimeout(() => {
+        const zoomStart = performance.now();
+        const animateZoom = (now) => {
+          const t = Math.min(1, (now - zoomStart) / zoomDuration);
+          // easeOutCubic for smooth deceleration
+          const eased = 1 - Math.pow(1 - t, 3);
+          setZoom(1 + (targetZoom - 1) * eased);
+          if (t < 1) requestAnimationFrame(animateZoom);
+        };
+        requestAnimationFrame(animateZoom);
+      }, zoomDelay);
+    }
+    setShowGrid(false);
     if (extractRafRef.current) cancelAnimationFrame(extractRafRef.current);
     if (blockedRafRef.current) cancelAnimationFrame(blockedRafRef.current);
     if (introRafRef.current) cancelAnimationFrame(introRafRef.current);
@@ -346,6 +688,84 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
     introRafRef.current = requestAnimationFrame(animateIntro);
   }, []);
 
+  // ── Load a daily challenge level by date (level data is fetched on demand) ──
+  const loadDailyLevel = useCallback(async (dateStr) => {
+    if (!hasDailyChallenge(dateStr) || dailyLoading) return;
+    setDailyLoading(true);
+    const level = await fetchDailyChallenge(dateStr);
+    setDailyLoading(false);
+    if (!level) return; // fetch failed — stay on the calendar
+    setDailyLevel(level);
+    setActiveDailyDate(dateStr);
+    setCurrentLevelId(null); // not a regular level
+    setArrows(level.arrows.map(a => ({ ...a, points: a.points.map(p => [...p]) })));
+    setMoveCount(0);
+    setHeartsLost(0);
+    setHearts(MAX_HEARTS);
+    setFlyingId(null);
+    setShakeArrow(null);
+    setBlockedFlyId(null);
+    setBlockedFlyProgress(0);
+    setBlockedFlyData(null);
+    setBlockedRedIds(new Set());
+    setShowClueTicker(false);
+    lastMoveTimeRef.current = Date.now();
+    setUndoState(null);
+    setUndoUsed(false);
+    setHintArrowId(null);
+    setLevelComplete(false);
+    setWinCelebration(false);
+    setConfetti([]);
+    setExtractProgress(0);
+    setZoom(1);
+    setPanOffset({ x: 0, y: 0 });
+    setShowGrid(false);
+    if (extractRafRef.current) cancelAnimationFrame(extractRafRef.current);
+    if (blockedRafRef.current) cancelAnimationFrame(blockedRafRef.current);
+    if (introRafRef.current) cancelAnimationFrame(introRafRef.current);
+    if (shakeTimeoutRef.current) clearTimeout(shakeTimeoutRef.current);
+    if (clueTimeoutRef.current) clearTimeout(clueTimeoutRef.current);
+    levelStartTime.current = Date.now();
+    setPhase('playing');
+
+    // Auto-zoom: these daily boards are large, so cells render tiny — zoom in
+    // smoothly (same behavior as the campaign levels) so they're playable.
+    const padding = 28;
+    const availW = (containerSize.w || 400) - padding * 2;
+    const availH = (containerSize.h || 600) - 190;
+    const rawCs = Math.min(Math.floor(availW / level.gridW), Math.floor(availH / level.gridH), 52);
+    const MIN_COMFORTABLE_CELL = 18;     // big daily boards: zoom in so the visible region
+    const TARGET_CELL = 20;              // renders at ~original cell size (spacious), pan to explore
+    if (rawCs < MIN_COMFORTABLE_CELL) {
+      const targetZoom = Math.min(TARGET_CELL / rawCs, 2.6);
+      setTimeout(() => {
+        const zoomStart = performance.now();
+        const zoomDuration = 1200;
+        const animateZoom = (now) => {
+          const t = Math.min(1, (now - zoomStart) / zoomDuration);
+          const eased = 1 - Math.pow(1 - t, 3);
+          setZoom(1 + (targetZoom - 1) * eased);
+          if (t < 1) requestAnimationFrame(animateZoom);
+        };
+        requestAnimationFrame(animateZoom);
+      }, 400);
+    }
+
+    // Entrance animation
+    setIntroProgress(0);
+    const startTime = performance.now();
+    const introDuration = INTRO_DURATION_MS;
+    const animateIntro = (now) => {
+      const t = Math.min(1, (now - startTime) / introDuration);
+      setIntroProgress(t);
+      if (t < 1) {
+        introRafRef.current = requestAnimationFrame(animateIntro);
+      } else {
+        introRafRef.current = null;
+      }
+    };
+    introRafRef.current = requestAnimationFrame(animateIntro);
+  }, [dailyLoading, containerSize]);
   // ── Pinch-to-zoom touch handlers ──
   const getTouchDist = useCallback((t1, t2) => {
     const dx = t1.clientX - t2.clientX;
@@ -429,14 +849,75 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
       setUndoUsed(false);
       setFlyingId(arrowId);
       setMoveCount(m => m + 1);
+
+      // Check if this is the LAST arrow — trigger celebration IMMEDIATELY
+      const isLastArrow = arrows.filter(a => a.id !== arrowId).length === 0;
+      if (isLastArrow) {
+        sounds.score();
+        vibrate([20, 10, 30, 10, 20]);
+        setWinCelebration(true);
+        const perfect = heartsLost === 0;
+        const expressions = perfect
+          ? ['PERFECT!', 'FLAWLESS!', 'BRILLIANT!', 'AMAZING!', 'SUPERB!', 'MASTERFUL!']
+          : ['LEVEL COMPLETE!', 'WELL DONE!', 'NICE WORK!', 'CLEARED!', 'GREAT JOB!', 'AWESOME!'];
+        setWinText(expressions[Math.floor(Math.random() * expressions.length)]);
+        launchConfetti();
+
+        if (activeDailyDate) {
+          // ── Daily challenge win ──
+          setDailyProgress(prev => {
+            const next = { ...prev, [activeDailyDate]: { moves: moveCount + 1, heartsLost } };
+            saveDailyProgress(next);
+            return next;
+          });
+
+          setTimeout(() => setWinFadeOut(true), 2500);
+          setTimeout(() => {
+            setWinCelebration(false);
+            setWinFadeOut(false);
+            setWinText('');
+            setActiveDailyDate(null);
+            setCameFromWin(true);
+            setSelectTab('challenges');
+            setPhase('levelSelect');
+          }, 3500);
+        } else {
+          // ── Regular level win ──
+          setProgress(prev2 => {
+            const next = { ...prev2, completed: { ...prev2.completed } };
+            next.completed[currentLevelId] = { moves: moveCount + 1, heartsLost };
+            next.unlocked = Math.max(next.unlocked, currentLevelId + 1);
+            saveProgress(next);
+            return next;
+          });
+
+          setTimeout(() => setWinFadeOut(true), 2500);
+          setTimeout(() => {
+            setWinCelebration(false);
+            setWinFadeOut(false);
+            setWinText('');
+            setCameFromWin(true);
+            setSelectTab('home');
+            setLevelTransition({ oldLevel: currentLevelId, newLevel: currentLevelId + 1 });
+            setSavedGameState(null);
+            setPhase('levelSelect');
+            setTimeout(() => {
+              setLevelTransition(null);
+            }, 1000);
+          }, 3500);
+        }
+      }
+
       // Snake extraction animation via requestAnimationFrame
       const startTime = performance.now();
-      const duration = EXTRACT_DURATION_MS;
+      // Speed up extraction when auto-solving (2x → half duration, 3x → third)
+      const speedMult = autoSolving ? solveSpeedRef.current : 1;
+      const duration = EXTRACT_DURATION_MS / speedMult;
 
       const animate = (now) => {
         const elapsed = now - startTime;
         const t = Math.min(1, elapsed / duration);
-        const eased = 1 - (1 - t) * (1 - t);
+        const eased = t;  // linear — no slowdown, arrows fly off at constant speed
         setExtractProgress(eased);
 
         // Spawn Ignis spark at tail screen position (1 per frame, subtle)
@@ -450,7 +931,7 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
           if (flyArrow) {
             const escDir = getEscapeDir(flyArrow);
             const tip = flyArrow.points[flyArrow.points.length - 1];
-            const exitDist = Math.max(currentLevel.gridW, currentLevel.gridH) + 5;
+            const exitDist = Math.max(currentLevel.gridW, currentLevel.gridH) + polylineLength(flyArrow.points) + 5;
             const extPts = [...flyArrow.points];
             extPts.push([tip[0] + escDir.dx * exitDist, tip[1] + escDir.dy * exitDist]);
             const tLen = polylineLength(extPts);
@@ -487,17 +968,20 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
           if (typeof window !== 'undefined' && window.Ignis && window.Ignis.clearTrail) window.Ignis.clearTrail();
           setArrows(prev => {
             const remaining = prev.filter(a => a.id !== arrowId);
+            // +1 arrow sorted for league score
+            const updated = addArrows(1);
+            setLeagueData({ ...updated });
+            // 50% progress badge
+            if (currentLevel) {
+              const total = currentLevel.arrows.length;
+              const removed = total - remaining.length;
+              if (removed === Math.ceil(total / 2) && total >= 10) {
+                setHalfwayBadge(true);
+                setTimeout(() => setHalfwayBadge(false), 2000);
+              }
+            }
             if (remaining.length === 0) {
-              sounds.score();
-              vibrate([20, 10, 30, 10, 20]);
-              setLevelComplete(true);
-              setProgress(prev2 => {
-                const next = { ...prev2, completed: { ...prev2.completed } };
-                next.completed[currentLevelId] = { moves: moveCount + 1, heartsLost };
-                next.unlocked = Math.max(next.unlocked, currentLevelId + 1);
-                saveProgress(next);
-                return next;
-              });
+              // Already handled above — just cleanup
             }
             return remaining;
           });
@@ -569,7 +1053,9 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
 
       blockedRafRef.current = requestAnimationFrame(animateBlocked);
     }
-  }, [arrows, escapableIds, flyingId, levelComplete, blockedFlyId, moveCount, heartsLost, currentLevelId, currentLevel]);
+  }, [arrows, escapableIds, flyingId, levelComplete, blockedFlyId, moveCount, heartsLost, currentLevelId, currentLevel, autoSolving, activeDailyDate]);
+  handleArrowTapRef.current = handleArrowTap;
+  escapableIdsRef.current = escapableIds;
 
   // Undo (first free, refunds heart)
   const handleUndo = useCallback(() => {
@@ -649,24 +1135,25 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
     const isFlying = flyingId === arrow.id;
     const isShaking = shakeArrow === arrow.id;
     const isBlockedFlying = blockedFlyId === arrow.id;
-    const strokeW = Math.max(4, cs * 0.18);
+    const strokeW = Math.max(3, cs * 0.18);
     const cornerR = cs * 0.22;
     const isBlockedRed = blockedRedIds.has(arrow.id);
-    const color = (isShaking || isBlockedRed) ? ARROW_BLOCKED : isHint ? ARROW_HINT : ARROW_COLOR;
+    const ARROW_FLYING_COLOR = '#FFD700'; // golden yellow when escaping
+    const color = isFlying ? ARROW_FLYING_COLOR : (isShaking || isBlockedRed) ? ARROW_BLOCKED : isHint ? ARROW_HINT : ARROW_COLOR;
     const pts = arrow.points;
 
     // ── Grid-following extraction animation ──
     if (isFlying && extractProgress > 0) {
       const escDir = getEscapeDir(arrow);
       const tip = pts[pts.length - 1];
-      const exitDist = Math.max(currentLevel.gridW, currentLevel.gridH) + 5;
+      const exitDist = Math.max(currentLevel.gridW, currentLevel.gridH) + polylineLength(pts) + 5;
       const extPoints = [...pts];
       extPoints.push([tip[0] + escDir.dx * exitDist, tip[1] + escDir.dy * exitDist]);
 
       const totalLen = polylineLength(extPoints);
       const origLen = polylineLength(pts);
       const headPos = origLen + extractProgress * (totalLen - origLen);
-      const tailPos = extractProgress * totalLen;
+      const tailPos = Math.max(0, headPos - origLen); // keep arrow at constant original length
       if (tailPos >= headPos) return null;
 
       const visiblePts = slicePolyline(extPoints, tailPos, headPos);
@@ -678,11 +1165,64 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
       const animPathD = buildArrowPath(vPts, cs, cornerR);
       const head = computeArrowhead(vPts, cs);
 
+      // Smoke puffs at the tail
+      const tailPt = visiblePts[0];
+      const headPt = visiblePts[visiblePts.length - 1];
+      const smokeR = cs * 0.3;
+      const flameId = `flame-${arrow.id}`;
+
+      // Lerp hex colors: dark → flame as extractProgress goes 0→1
+      const lerpHex = (a, b, t) => {
+        const pa = [parseInt(a.slice(1,3),16), parseInt(a.slice(3,5),16), parseInt(a.slice(5,7),16)];
+        const pb = [parseInt(b.slice(1,3),16), parseInt(b.slice(3,5),16), parseInt(b.slice(5,7),16)];
+        const r = Math.round(pa[0] + (pb[0]-pa[0])*t);
+        const g = Math.round(pa[1] + (pb[1]-pa[1])*t);
+        const bl = Math.round(pa[2] + (pb[2]-pa[2])*t);
+        return `rgb(${r},${g},${bl})`;
+      };
+      // Flame intensity ramps up: 0→0.3 = dark, 0.3→1.0 = transition to flame
+      const flameT = Math.max(0, Math.min(1, (extractProgress - 0.15) / 0.55));
+      const c1 = lerpHex(ARROW_COLOR, '#FF4500', flameT); // tail: dark → red
+      const c2 = lerpHex(ARROW_COLOR, '#FF8C00', flameT); // mid: dark → orange
+      const c3 = lerpHex(ARROW_COLOR, '#FFC107', flameT); // upper: dark → amber
+      const c4 = lerpHex(ARROW_COLOR, '#FFD700', flameT); // head: dark → gold
+      const glowOpacity = flameT * 0.2;
+      const smokeOpacity = flameT * 0.3;
+
       return (
         <g key={arrow.id}>
-          <path d={animPathD} stroke={color} strokeWidth={strokeW} fill="none"
+          {/* Gradient transitions from dark to flame */}
+          <defs>
+            <linearGradient id={flameId}
+              x1={tailPt[0] * cs} y1={tailPt[1] * cs}
+              x2={headPt[0] * cs} y2={headPt[1] * cs}
+              gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor={c1} />
+              <stop offset="40%" stopColor={c2} />
+              <stop offset="75%" stopColor={c3} />
+              <stop offset="100%" stopColor={c4} />
+            </linearGradient>
+          </defs>
+          {/* Smoke puff circles — fade in with flame */}
+          {flameT > 0.2 && (
+            <>
+              <circle cx={tailPt[0] * cs} cy={tailPt[1] * cs} r={smokeR * (1 + extractProgress)}
+                fill="none" stroke={`rgba(255,69,0,${smokeOpacity})`} strokeWidth={1.5}
+                style={{ animation: 'smokePuff 0.4s ease-out forwards', transformOrigin: `${tailPt[0]*cs}px ${tailPt[1]*cs}px` }} />
+              <circle cx={tailPt[0] * cs + (Math.random()-0.5)*cs*0.3} cy={tailPt[1] * cs + (Math.random()-0.5)*cs*0.3}
+                r={smokeR * 0.6} fill={`rgba(255,140,0,${smokeOpacity * 0.5})`}
+                style={{ animation: 'smokePuff 0.5s ease-out forwards' }} />
+            </>
+          )}
+          {/* Outer glow — fades in */}
+          {glowOpacity > 0.02 && (
+            <path d={animPathD} stroke={`rgba(255,140,0,${glowOpacity})`} strokeWidth={strokeW + 5} fill="none"
+              strokeLinecap="round" strokeLinejoin="round" />
+          )}
+          {/* Main path */}
+          <path d={animPathD} stroke={`url(#${flameId})`} strokeWidth={strokeW} fill="none"
             strokeLinecap="round" strokeLinejoin="round" />
-          <polygon points={head.points} fill={color} />
+          <polygon points={head.points} fill={c4} />
         </g>
       );
     }
@@ -793,55 +1333,1222 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
     );
   };
 
+  // ── League timer refresh ──
+  useEffect(() => {
+    if (selectTab !== 'league') return;
+    const interval = setInterval(() => setLeagueTimeLeft(getWeekTimeRemaining()), 60000);
+    setLeagueTimeLeft(getWeekTimeRemaining());
+    return () => clearInterval(interval);
+  }, [selectTab]);
+
+
+
   // ═══ Level Select ═══
   if (phase === 'levelSelect') {
+    // Compute collections data
+    const completedIds = Object.keys(progress.completed).map(Number);
+    const totalCompleted = completedIds.length;
+    const totalLevels = LEVELS.length;
+    const perfectCount = completedIds.filter(id => progress.completed[id]?.heartsLost === 0).length;
+
+    // Streak: longest consecutive completed levels
+    let longestStreak = 0, currentStreak = 0;
+    for (let i = 1; i <= totalLevels; i++) {
+      if (progress.completed[i]) { currentStreak++; longestStreak = Math.max(longestStreak, currentStreak); }
+      else currentStreak = 0;
+    }
+
+    // Total moves across all completions
+    const totalMoves = completedIds.reduce((sum, id) => sum + (progress.completed[id]?.moves || 0), 0);
+
+    // Best level (fewest moves relative to arrow count)
+    let bestLevelId = null, bestRatio = Infinity;
+    for (const id of completedIds) {
+      const level = LEVELS.find(l => l.id === id);
+      if (level) {
+        const ratio = (progress.completed[id]?.moves || 999) / level.arrows.length;
+        if (ratio < bestRatio) { bestRatio = ratio; bestLevelId = id; }
+      }
+    }
+
+    // Records data
+    const records = [
+      { icon: <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#FF6B00" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg>, label: 'Longest Streak', value: longestStreak, sub: 'consecutive levels' },
+      { icon: <svg width="28" height="28" viewBox="0 0 24 24" fill="#FFD700" stroke="#FFD700" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>, label: 'Perfect Games', value: perfectCount, sub: 'no hearts lost' },
+      { icon: <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#F59E0B" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5C7 4 7 7 7 7"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5C17 4 17 7 17 7"/><path d="M4 22h16"/><path d="M10 22V8"/><path d="M14 22V8"/><rect x="6" y="8" width="12" height="6" rx="1"/></svg>, label: 'Levels Cleared', value: totalCompleted, sub: `of ${totalLevels}` },
+    ];
+
+    // Badges
+    const badges = [
+      { icon: <svg width="26" height="26" viewBox="0 0 24 24" fill="#FFD700" stroke="#E5A000" strokeWidth="1.5"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>, label: 'First Steps', desc: 'Complete your first level', progress: Math.min(totalCompleted, 1), target: 1 },
+      { icon: <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#06B6D4" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 3h12l4 6-10 13L2 9z"/><path d="M11 3l1 6h6"/><path d="M2 9h20"/></svg>, label: 'Diamond Player', desc: 'Complete 10 levels', progress: Math.min(totalCompleted, 10), target: 10 },
+      { icon: <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#8B5CF6" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="8" r="7"/><polyline points="8.21 13.89 7 23 12 20 17 23 15.79 13.88"/></svg>, label: 'Perfect Run', desc: 'Complete a level with no hearts lost', progress: Math.min(perfectCount, 1), target: 1 },
+      { icon: <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#FF6B00" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg>, label: 'On Fire', desc: 'Complete 5 levels in a row', progress: Math.min(longestStreak, 5), target: 5 },
+      { icon: <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#7C3AED" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 2a8 8 0 0 0-8 8c0 6 8 12 8 12s8-6 8-12a8 8 0 0 0-8-8z"/><circle cx="12" cy="10" r="3"/></svg>, label: 'Master Mind', desc: `Complete all ${totalLevels} levels`, progress: Math.min(totalCompleted, totalLevels), target: totalLevels },
+    ];
+
+
+    const fadeIn = cameFromWin;
+    if (cameFromWin) setTimeout(() => setCameFromWin(false), 50);
+
+    const currentLvl = LEVELS.find(l => l.id === progress.unlocked) || LEVELS[0];
+    const ac = currentLvl.arrows.length;
+    const diffLabel = ac <= 15 ? 'Easy' : ac <= 25 ? 'Normal' : ac <= 50 ? 'Hard' : ac <= 90 ? 'Very Hard' : 'Super Hard';
+    const diffColor = diffLabel === 'Easy' ? '#50C878' : diffLabel === 'Normal' ? '#4A6CF7' : diffLabel === 'Hard' ? '#FF8C00' : diffLabel === 'Very Hard' ? '#FF4444' : '#9B1DEA';
+
+    const bottomTabs = [
+      { id: 'home', label: 'Home', iconPath: 'M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z' },
+      { id: 'challenges', label: 'Challenges', iconPath: 'calendar' },
+      { id: 'league', label: 'League', iconPath: 'shield' },
+      { id: 'collections', label: 'Profile', iconPath: 'person' },
+      ];
+
+    const renderBottomIcon = (tab, active) => {
+      const color = active ? '#4A6CF7' : theme.navInactive;
+      if (tab.id === 'home') return <svg width="22" height="22" viewBox="0 0 24 24" fill={active ? color : 'none'} stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>;
+      if (tab.id === 'challenges') return <svg width="22" height="22" viewBox="0 0 24 24" fill={active ? color : 'none'} stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>;
+      if (tab.id === 'league') return <svg width="22" height="22" viewBox="0 0 24 24" fill={active ? color : 'none'} stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>;
+      if (tab.id === 'collections') return <svg width="22" height="22" viewBox="0 0 24 24" fill={active ? color : 'none'} stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>;
+      return null;
+    };
+
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', height: '100%', background: BG_COLOR, color: ARROW_COLOR }}>
+      <div style={{
+        display: 'flex', flexDirection: 'column', height: '100%', background: BG_COLOR, color: ARROW_COLOR,
+        animation: fadeIn ? 'fadeInScreen 0.8s ease-out' : 'none',
+        position: 'relative', overflow: 'hidden',
+      }}>
+        {/* ── Top Bar ── */}
         <div style={{
-          padding: '10px 14px', display: 'flex', justifyContent: 'space-between',
-          alignItems: 'center', borderBottom: '1px solid rgba(0,0,0,0.06)',
+          padding: '14px 16px', display: 'flex', justifyContent: 'space-between',
+          alignItems: 'center', position: 'relative', zIndex: 5,
         }}>
-          <div style={{ fontFamily: 'var(--font-display)', fontSize: 15, fontWeight: 800, letterSpacing: 1 }}>
-            LEVEL SELECT
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <HeartsHUD hearts={hearts} maxHearts={MAX_HEARTS} regenTimeLeft={0} />
-            <span style={{ fontSize: 11, fontFamily: 'var(--font-display)', color: '#999' }}>💡{progress.hints}</span>
-          </div>
+          <button onClick={() => setSelectTab('settings')} style={{
+            width: 42, height: 42, borderRadius: 14, background: theme.cardBg,
+            border: `1px solid ${theme.cardBorder}`, cursor: 'pointer',
+            display: 'flex', alignItems: 'center', justifyContent: 'center', color: ARROW_COLOR,
+            backdropFilter: 'blur(10px)', WebkitBackdropFilter: 'blur(10px)',
+            transition: 'transform 0.15s ease, background 0.2s',
+          }}
+          onPointerDown={e => e.currentTarget.style.transform = 'scale(0.92)'}
+          onPointerUp={e => e.currentTarget.style.transform = 'scale(1)'}
+          onPointerLeave={e => e.currentTarget.style.transform = 'scale(1)'}
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          </button>
+          <button onClick={toggleTheme} style={{
+            width: 42, height: 42, borderRadius: 14, background: theme.cardBg,
+            border: `1px solid ${theme.cardBorder}`, cursor: 'pointer',
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            backdropFilter: 'blur(10px)', WebkitBackdropFilter: 'blur(10px)',
+            transition: 'transform 0.15s ease, background 0.2s',
+          }}
+          onPointerDown={e => e.currentTarget.style.transform = 'scale(0.92)'}
+          onPointerUp={e => e.currentTarget.style.transform = 'scale(1)'}
+          onPointerLeave={e => e.currentTarget.style.transform = 'scale(1)'}
+          >
+            {themeName === 'light' ? <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={ARROW_COLOR} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg> : <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#FFD700" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>}
+          </button>
         </div>
-        <div style={{
-          flex: 1, padding: '12px', display: 'grid',
-          gridTemplateColumns: 'repeat(5, 1fr)', gap: 8, alignContent: 'start', overflowY: 'auto',
-        }}>
-          {LEVELS.map(level => {
-            const unlocked = level.id <= progress.unlocked;
-            const completed = !!progress.completed[level.id];
-            return (
-              <button key={level.id}
-                onClick={() => {
-                  if (!unlocked) return;
-                  if (hearts <= 0) { setPhase('outOfHearts'); return; }
-                  loadLevel(level.id);
-                }}
-                style={{
-                  aspectRatio: '1', borderRadius: 12,
-                  background: completed ? 'rgba(80,200,120,0.06)' : unlocked ? '#fff' : 'rgba(0,0,0,0.02)',
-                  border: completed ? '2px solid rgba(80,200,120,0.25)' : unlocked ? '1px solid rgba(0,0,0,0.06)' : '1px solid rgba(0,0,0,0.03)',
-                  cursor: unlocked ? 'pointer' : 'not-allowed',
-                  display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
-                  gap: 2, transition: 'all 0.15s', opacity: unlocked ? 1 : 0.3,
-                }}>
-                {unlocked ? (
+
+        {/* ── Scrollable Content ── */}
+        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+          {selectTab === 'home' ? (
+            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '0 24px', gap: 0 }}>
+              {/* Logo */}
+              <img
+                src={themeName === 'dark' ? '/logo-dark-t.png' : '/logo-light-t.png'}
+                alt="Arrow Sort Out"
+                style={{ width: '48%', maxWidth: 200, marginBottom: 16, objectFit: 'contain' }}
+              />
+
+              {/* Level Info with slide transition */}
+              <div style={{ position: 'relative', textAlign: 'center', minHeight: 42, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', width: '100%' }}>
+                {levelTransition ? (
                   <>
-                    <span style={{
-                      fontFamily: 'var(--font-display)', fontSize: 16, fontWeight: 800,
-                      color: completed ? '#50C878' : ARROW_COLOR,
-                    }}>{level.id}</span>
-                    {completed && <span style={{ fontSize: 9, color: '#50C878' }}>✓</span>}
+                    <span key={'old-'+levelTransition.oldLevel} style={{
+                      fontFamily: 'var(--font-display)', fontSize: 30, fontWeight: 700, color: ARROW_COLOR,
+                      position: 'absolute', animation: 'slideOutRight 0.35s ease-in forwards',
+                      whiteSpace: 'nowrap',
+                    }}>Level {levelTransition.oldLevel}</span>
+                    <span key={'new-'+levelTransition.newLevel} style={{
+                      fontFamily: 'var(--font-display)', fontSize: 30, fontWeight: 700, color: ARROW_COLOR,
+                      animation: 'slideInFromLeft 0.4s ease-out forwards',
+                      animationDelay: '0.3s',
+                      opacity: 0,
+                      whiteSpace: 'nowrap',
+                    }}>Level {levelTransition.newLevel}</span>
                   </>
                 ) : (
-                  <span style={{ fontSize: 13, opacity: 0.5 }}>🔒</span>
+                  <span style={{ fontFamily: 'var(--font-display)', fontSize: 30, fontWeight: 700, color: ARROW_COLOR, lineHeight: 1.2 }}>Level {progress.unlocked}</span>
                 )}
+              </div>
+              <span style={{ fontFamily: 'var(--font-display)', fontSize: 14, fontWeight: 800, color: diffColor, marginTop: 6, letterSpacing: 1.5, textTransform: 'uppercase' }}>{diffLabel}</span>
+
+              {/* Play Button */}
+              <button onClick={() => {
+                if (savedGameState && savedGameState.levelId === progress.unlocked) {
+                  const s = savedGameState;
+                  setCurrentLevelId(s.levelId);
+                  setArrows(s.arrows);
+                  setHearts(s.hearts);
+                  setHeartsLost(s.heartsLost);
+                  setMoveCount(s.moveCount);
+                  setFlyingId(null);
+                  setShakeArrow(null);
+                  setBlockedFlyId(null);
+                  setBlockedFlyProgress(0);
+                  setBlockedFlyData(null);
+                  setBlockedRedIds(new Set());
+                  setShowClueTicker(false);
+                  setUndoState(null);
+                  setUndoUsed(false);
+                  setHintArrowId(null);
+                  setLevelComplete(false);
+                  setWinCelebration(false);
+                  setConfetti([]);
+                  setExtractProgress(0);
+                  setZoom(1);
+                  setPanOffset({ x: 0, y: 0 });
+                  setShowGrid(false);
+                  setIntroProgress(1);
+                  setPhase('playing');
+                  setSavedGameState(null);
+                } else {
+                  if (hearts <= 0) { setPhase('outOfHearts'); return; }
+                  loadLevel(progress.unlocked);
+                  setSavedGameState(null);
+                }
+              }} style={{
+                marginTop: 24, padding: '18px 0', width: '85%', maxWidth: 300,
+                borderRadius: 18, border: 'none', cursor: 'pointer',
+                background: 'linear-gradient(135deg, #4A6CF7 0%, #7B5EF7 50%, #6C4AF7 100%)',
+                color: '#fff', fontFamily: 'var(--font-display)', fontSize: 22, fontWeight: 900,
+                letterSpacing: 3, boxShadow: '0 8px 32px rgba(74, 108, 247, 0.35), 0 2px 8px rgba(74, 108, 247, 0.2)',
+                transition: 'transform 0.15s ease, box-shadow 0.15s ease',
+                textTransform: 'uppercase',
+              }}
+              onPointerDown={e => e.currentTarget.style.transform = 'scale(0.96)'}
+              onPointerUp={e => e.currentTarget.style.transform = 'scale(1)'}
+              onPointerLeave={e => e.currentTarget.style.transform = 'scale(1)'}
+              >{savedGameState && savedGameState.levelId === progress.unlocked ? 'CONTINUE' : 'PLAY'}</button>
+
+              {/* Daily Streak + Feature Cards Row */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12, width: '100%', marginTop: 28 }}>
+                {/* Streak Pill */}
+                <div style={{
+                  display: 'flex', alignItems: 'center', gap: 6,
+                  padding: '8px 14px', borderRadius: 14,
+                  background: theme.cardBg, border: `1px solid ${theme.cardBorder}`,
+                  backdropFilter: 'blur(10px)', WebkitBackdropFilter: 'blur(10px)',
+                }}>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="#FF6B35" stroke="#FF6B35" strokeWidth="1"><path d="M12 23c-3.866 0-7-2.686-7-6 0-1.794.826-3.465 1.604-4.876C7.806 10.09 9 8 9 6c0-.552.112-1.09.326-1.593C10.194 2.532 11.72 2 12 2c.28 0 1.806.532 2.674 2.407C14.888 4.91 15 5.448 15 6c0 2-1.194 4.09-2.396 6.124C13.826 14.535 19 17.206 19 17c0 3.314-3.134 6-7 6z"/></svg>
+                  <span style={{ fontFamily: 'var(--font-display)', fontSize: 16, fontWeight: 900, color: ARROW_COLOR }}>{currentStreak}</span>
+                </div>
+
+                {/* Leagues Card */}
+                <div onClick={() => setSelectTab('league')} style={{
+                  flex: 1, borderRadius: 14, padding: '12px 10px',
+                  background: theme.cardBg, border: `1px solid ${theme.cardBorder}`,
+                  backdropFilter: 'blur(10px)', WebkitBackdropFilter: 'blur(10px)',
+                  display: 'flex', alignItems: 'center', gap: 10,
+                  position: 'relative', overflow: 'hidden', cursor: 'pointer',
+                  transition: 'transform 0.1s ease',
+                }}
+                onPointerDown={e => e.currentTarget.style.transform = 'scale(0.97)'}
+                onPointerUp={e => e.currentTarget.style.transform = 'scale(1)'}
+                onPointerLeave={e => e.currentTarget.style.transform = 'scale(1)'}
+                >
+                  <div style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 2, background: `linear-gradient(90deg, ${LEAGUE_TIERS[leagueData.tierIndex].shieldGrad[0]}, ${LEAGUE_TIERS[leagueData.tierIndex].shieldGrad[1]})` }} />
+                  <svg width="28" height="28" viewBox="0 0 72 72">
+                    <defs><linearGradient id="home-shield" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={LEAGUE_TIERS[leagueData.tierIndex].shieldGrad[0]} /><stop offset="100%" stopColor={LEAGUE_TIERS[leagueData.tierIndex].shieldGrad[1]} /></linearGradient></defs>
+                    <path d="M36 4L8 16v20c0 18 12 28 28 32 16-4 28-14 28-32V16z" fill="url(#home-shield)" />
+                    <path d="M36 12L14 22v14c0 14 10 22 22 26 12-4 22-12 22-26V22z" fill="rgba(255,255,255,0.15)" />
+                  </svg>
+                  <div style={{ display: 'flex', flexDirection: 'column' }}>
+                    <span style={{ fontFamily: 'var(--font-display)', fontSize: 12, fontWeight: 800, color: ARROW_COLOR }}>{LEAGUE_TIERS[leagueData.tierIndex].name.replace(' League', '')}</span>
+                    <span style={{ fontSize: 10, fontFamily: 'var(--font-body)', color: theme.muted }}>{leagueData.score || 0} arrows</span>
+                  </div>
+                </div>
+
+                {/* Daily Challenge Card */}
+                <div onClick={() => setSelectTab('challenges')} style={{
+                  flex: 1, borderRadius: 14, padding: '12px 10px',
+                  background: theme.cardBg, border: `1px solid ${theme.cardBorder}`,
+                  backdropFilter: 'blur(10px)', WebkitBackdropFilter: 'blur(10px)',
+                  display: 'flex', alignItems: 'center', gap: 10,
+                  position: 'relative', overflow: 'hidden', cursor: 'pointer',
+                }}>
+                  <div style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 2, background: 'linear-gradient(90deg, #4A6CF7, #7B5EF7)' }} />
+                  <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#4A6CF7" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
+                  <div style={{ display: 'flex', flexDirection: 'column' }}>
+                    <span style={{ fontFamily: 'var(--font-display)', fontSize: 12, fontWeight: 800, color: ARROW_COLOR }}>Daily</span>
+                    <span style={{ fontSize: 10, fontFamily: 'var(--font-body)', color: theme.muted }}>{new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</span>
+                  </div>
+                </div>
+              </div>
+              </div>
+
+          ) : selectTab === 'challenges' ? (
+            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+              {/* Header with gradient */}
+              <div style={{
+                background: 'linear-gradient(135deg, #5B4BC4, #7B5EF7, #4A6CF7)',
+                padding: '24px 20px 20px',
+                display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12,
+                borderRadius: '0 0 20px 20px',
+                position: 'relative', overflow: 'hidden',
+              }}>
+                {/* Subtle shimmer dots */}
+                {[...Array(12)].map((_, i) => (
+                  <div key={i} style={{
+                    position: 'absolute',
+                    left: `${10 + (i * 23) % 80}%`, top: `${10 + (i * 17) % 60}%`,
+                    width: 3 + (i % 3), height: 3 + (i % 3),
+                    borderRadius: '50%', background: 'rgba(255,255,255,0.15)',
+                    pointerEvents: 'none',
+                  }} />
+                ))}
+                {/* Trophy icon */}
+                <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="#FFD700" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M6 9H4.5a2.5 2.5 0 0 1 0-5C7 4 7 7 7 7"/>
+                  <path d="M18 9h1.5a2.5 2.5 0 0 0 0-5C17 4 17 7 17 7"/>
+                  <path d="M4 22h16"/><path d="M10 22V8"/><path d="M14 22V8"/>
+                  <rect x="6" y="8" width="12" height="6" rx="1" fill="rgba(255,215,0,0.2)"/>
+                </svg>
+                <span style={{ fontFamily: 'var(--font-display)', fontSize: 18, fontWeight: 800, color: '#fff', letterSpacing: 0.5 }}>Daily Challenges</span>
+              </div>
+
+              {/* Calendar section */}
+              <div style={{ flex: 1, overflowY: 'auto', padding: '16px 16px 8px' }}>
+                {(() => {
+                  const cm = CHALLENGE_MONTHS[challengeMonthIdx];
+                  if (!cm) return null;
+                  const { year, month, label } = cm;
+                  const daysInMonth = new Date(year, month, 0).getDate();
+                  const firstDayOfWeek = new Date(year, month - 1, 1).getDay();
+                  const startOffset = (firstDayOfWeek + 6) % 7;
+                  const today = new Date();
+                  const todayStr = `${today.getFullYear()}-${String(today.getMonth()+1).padStart(2,'0')}-${String(today.getDate()).padStart(2,'0')}`;
+                  const monthPrefix = `${year}-${String(month).padStart(2,'0')}`;
+                  const completedCount = Object.keys(dailyProgress).filter(d => d.startsWith(monthPrefix)).length;
+                  const dayHeaders = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+                  
+                  // Is this month in the future?
+                  const currentMonth = today.getFullYear() * 12 + today.getMonth();
+                  const viewMonth = year * 12 + (month - 1);
+                  const isFutureMonth = viewMonth > currentMonth;
+                  
+                  // Can navigate prev/next?
+                  const canPrev = challengeMonthIdx > 0 && (testMode || !isFutureMonth || challengeMonthIdx > 0);
+                  const maxIdx = testMode ? CHALLENGE_MONTHS.length - 1 : CHALLENGE_MONTHS.findIndex(m => (m.year * 12 + m.month - 1) > currentMonth) - 1;
+                  const canNext = challengeMonthIdx < (maxIdx >= 0 ? maxIdx : CHALLENGE_MONTHS.length - 1);
+
+                  return (
+                    <>
+                      {/* Month header with navigation + progress */}
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, padding: '0 4px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <button 
+                            onClick={() => setChallengeMonthIdx(i => Math.max(0, i - 1))}
+                            disabled={!canPrev}
+                            style={{ width: 28, height: 28, borderRadius: 8, border: 'none', background: canPrev ? theme.cardBg : 'transparent', cursor: canPrev ? 'pointer' : 'default', display: 'flex', alignItems: 'center', justifyContent: 'center', opacity: canPrev ? 1 : 0.3, color: ARROW_COLOR }}
+                          >
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+                          </button>
+                          <span style={{ fontFamily: 'var(--font-display)', fontSize: 16, fontWeight: 800, color: ARROW_COLOR, minWidth: 110, textAlign: 'center' }}>{label}</span>
+                          <button 
+                            onClick={() => setChallengeMonthIdx(i => Math.min(CHALLENGE_MONTHS.length - 1, i + 1))}
+                            disabled={!canNext}
+                            style={{ width: 28, height: 28, borderRadius: 8, border: 'none', background: canNext ? theme.cardBg : 'transparent', cursor: canNext ? 'pointer' : 'default', display: 'flex', alignItems: 'center', justifyContent: 'center', opacity: canNext ? 1 : 0.3, color: ARROW_COLOR }}
+                          >
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+                          </button>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          {isFutureMonth && testMode && (
+                            <span style={{ fontFamily: 'var(--font-display)', fontSize: 9, fontWeight: 900, color: '#E74C3C', background: 'rgba(231,76,60,0.15)', padding: '2px 6px', borderRadius: 4, letterSpacing: 1 }}>TEST</span>
+                          )}
+                          <svg width="18" height="18" viewBox="0 0 24 24" fill="#FFD700" stroke="#E5A000" strokeWidth="1.5"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+                          <span style={{ fontFamily: 'var(--font-display)', fontSize: 15, fontWeight: 800, color: ARROW_COLOR }}>{completedCount}/{daysInMonth}</span>
+                        </div>
+                      </div>
+
+                      {/* Day headers */}
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: 4, marginBottom: 6 }}>
+                        {dayHeaders.map(d => (
+                          <div key={d} style={{ textAlign: 'center', fontFamily: 'var(--font-display)', fontSize: 11, fontWeight: 700, color: theme.muted, padding: '4px 0' }}>{d}</div>
+                        ))}
+                      </div>
+
+                      {/* Calendar grid */}
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: 4 }}>
+                        {[...Array(startOffset)].map((_, i) => <div key={'e'+i} />)}
+                        {[...Array(daysInMonth)].map((_, i) => {
+                          const day = i + 1;
+                          const dateStr = `${year}-${String(month).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
+                          const isToday = dateStr === todayStr;
+                          const isCompleted = !!dailyProgress[dateStr];
+                          const hasChallenge = hasDailyChallenge(dateStr);
+                          const dayDate = new Date(year, month-1, day);
+                          const isFuture = dayDate > today;
+                          // Test mode: can play any day; Normal: only past + today
+                          const canPlay = hasChallenge && !isCompleted && (testMode || !isFuture);
+
+                          return (
+                            <button
+                              key={day}
+                              onClick={() => { if (canPlay) loadDailyLevel(dateStr); }}
+                              disabled={!canPlay}
+                              style={{
+                                aspectRatio: '1', borderRadius: 12,
+                                border: isToday ? '2px solid #4A6CF7' : isCompleted ? '2px solid #FFD700' : `1px solid ${theme.cardBorder}`,
+                                background: isCompleted
+                                  ? 'linear-gradient(135deg, rgba(255,215,0,0.15), rgba(255,215,0,0.05))'
+                                  : isToday
+                                    ? 'linear-gradient(135deg, rgba(74,108,247,0.15), rgba(74,108,247,0.05))'
+                                    : theme.cardBg,
+                                cursor: canPlay ? 'pointer' : 'default',
+                                display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
+                                gap: 2, padding: 0,
+                                opacity: (isFuture && !testMode) ? 0.35 : 1,
+                                transition: 'transform 0.1s ease',
+                                position: 'relative',
+                              }}
+                              onPointerDown={e => { if (canPlay) e.currentTarget.style.transform = 'scale(0.93)'; }}
+                              onPointerUp={e => e.currentTarget.style.transform = 'scale(1)'}
+                              onPointerLeave={e => e.currentTarget.style.transform = 'scale(1)'}
+                            >
+                              {isCompleted && (
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="#FFD700" stroke="#E5A000" strokeWidth="1.5" style={{ position: 'absolute', top: 3, right: 3 }}>
+                                  <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
+                                </svg>
+                              )}
+                              <span style={{
+                                fontFamily: 'var(--font-display)',
+                                fontSize: 16, fontWeight: isToday ? 900 : 700,
+                                color: isCompleted ? '#FFD700' : isToday ? '#4A6CF7' : ARROW_COLOR,
+                              }}>{day}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {/* Play Today button — only if viewing current month */}
+                      {!isFutureMonth && (() => {
+                        const todayChallenge = hasDailyChallenge(todayStr);
+                        const todayCompleted = !!dailyProgress[todayStr];
+                        if (!todayChallenge || todayStr.indexOf(monthPrefix) !== 0) return null;
+                        return (
+                          <button
+                            onClick={() => { if (!todayCompleted) loadDailyLevel(todayStr); }}
+                            disabled={todayCompleted}
+                            style={{
+                              width: '100%', padding: '14px 0', borderRadius: 16, border: 'none',
+                              background: todayCompleted ? theme.cardBg : 'linear-gradient(135deg, #5B4BC4, #7B5EF7, #4A6CF7)',
+                              color: todayCompleted ? theme.muted : '#fff',
+                              fontFamily: 'var(--font-display)', fontSize: 16, fontWeight: 800,
+                              cursor: todayCompleted ? 'default' : 'pointer',
+                              marginTop: 20, letterSpacing: 0.5,
+                              boxShadow: todayCompleted ? 'none' : '0 4px 20px rgba(74,108,247,0.3)',
+                              transition: 'transform 0.15s ease',
+                            }}
+                            onPointerDown={e => { if (!todayCompleted) e.currentTarget.style.transform = 'scale(0.97)'; }}
+                            onPointerUp={e => e.currentTarget.style.transform = 'scale(1)'}
+                            onPointerLeave={e => e.currentTarget.style.transform = 'scale(1)'}
+                          >
+                            {todayCompleted ? '✓ Completed Today' : 'Play Today\'s Challenge'}
+                          </button>
+                        );
+                      })()}
+                    </>
+                  );
+                })()}
+              </div>
+            </div>
+
+          ) : selectTab === 'league' ? (
+            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+              {/* League Header */}
+              {(() => {
+                const tier = LEAGUE_TIERS[leagueData.tierIndex];
+                return (
+                  <div style={{
+                    background: `linear-gradient(135deg, ${tier.shieldGrad[0]}22, ${tier.shieldGrad[1]}22)`,
+                    padding: '20px 20px 16px',
+                    display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10,
+                    borderRadius: '0 0 20px 20px',
+                    position: 'relative',
+                  }}>
+                    {/* Info button */}
+                    <button onClick={() => setShowLeagueInfo(true)} style={{
+                      position: 'absolute', top: 16, right: 16, width: 28, height: 28, borderRadius: 14,
+                      background: theme.cardBg, border: `1px solid ${theme.cardBorder}`, cursor: 'pointer',
+                      display: 'flex', alignItems: 'center', justifyContent: 'center', color: theme.muted,
+                      fontSize: 13, fontWeight: 800, fontFamily: 'var(--font-display)',
+                    }}>i</button>
+                    {/* Shield */}
+                    <svg width="72" height="72" viewBox="0 0 72 72">
+                      <defs>
+                        <linearGradient id={`shield-${tier.id}`} x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor={tier.shieldGrad[0]} />
+                          <stop offset="100%" stopColor={tier.shieldGrad[1]} />
+                        </linearGradient>
+                      </defs>
+                      <path d="M36 4L8 16v20c0 18 12 28 28 32 16-4 28-14 28-32V16z" fill={`url(#shield-${tier.id})`} stroke={tier.accent} strokeWidth="2" />
+                      <path d="M36 12L14 22v14c0 14 10 22 22 26 12-4 22-12 22-26V22z" fill="rgba(255,255,255,0.15)" />
+                    </svg>
+                    <span style={{ fontFamily: 'var(--font-display)', fontSize: 18, fontWeight: 900, color: tier.color }}>{tier.name}</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke={theme.muted} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                      <span style={{ fontFamily: 'var(--font-display)', fontSize: 13, color: theme.muted }}>{leagueTimeLeft.text} left</span>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* Leaderboard */}
+              <div style={{ flex: 1, overflowY: 'auto', padding: '12px 16px' }}>
+                {(() => {
+                  const leaderboard = getLeaderboard(leagueData, userProfile);
+                  const promoZone = 5;
+                  const safeZone = 25;
+                  return (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 0 }}>
+                      {leaderboard.map((player, idx) => {
+                        const rank = idx + 1;
+                        const isUser = player.isUser;
+                        const isPromo = rank <= promoZone;
+                        const isDemo = rank > safeZone;
+                        const showPromoLine = rank === promoZone;
+                        const showDemoLine = rank === safeZone;
+
+                        return (
+                          <div key={player.id}>
+                            <button
+                              onClick={() => { if (isUser) setSelectTab('collections'); }}
+                              style={{
+                                width: '100%', display: 'flex', alignItems: 'center', gap: 10,
+                                padding: '10px 12px', borderRadius: 12,
+                                border: isUser ? `1px solid ${LEAGUE_TIERS[leagueData.tierIndex].color}40` : 'none',
+                                borderLeft: isUser ? `3px solid ${LEAGUE_TIERS[leagueData.tierIndex].color}` : 'none',
+                                background: isUser
+                                  ? `linear-gradient(135deg, ${LEAGUE_TIERS[leagueData.tierIndex].color}20, ${LEAGUE_TIERS[leagueData.tierIndex].accent}12)`
+                                  : 'transparent',
+                                cursor: isUser ? 'pointer' : 'default',
+                                transition: 'background 0.2s',
+                              }}
+                            >
+                              {/* Rank */}
+                              <span style={{
+                                fontFamily: 'var(--font-display)', fontSize: 14, fontWeight: 900,
+                                color: isPromo ? '#50C878' : isDemo ? '#E74C3C' : theme.muted,
+                                width: 28, textAlign: 'center', flexShrink: 0,
+                              }}>{rank}</span>
+                              {/* Flag */}
+                              <div style={{ width: 30, height: 30, borderRadius: 15, overflow: 'hidden', flexShrink: 0, border: isUser ? `2px solid ${LEAGUE_TIERS[leagueData.tierIndex].color}` : '2px solid transparent' }}
+                                dangerouslySetInnerHTML={{ __html: renderFlag(player.flagId, 30) }} />
+                              {/* Name + YOU badge */}
+                              <div style={{ flex: 1, display: 'flex', alignItems: 'center', gap: 6, overflow: 'hidden' }}>
+                                <span style={{
+                                  fontFamily: 'var(--font-display)', fontSize: 14,
+                                  fontWeight: isUser ? 800 : 600, color: isUser ? ARROW_COLOR : theme.muted,
+                                  textAlign: 'left', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                                }}>{player.username}</span>
+                                {isUser && (
+                                  <span style={{
+                                    fontFamily: 'var(--font-display)', fontSize: 8, fontWeight: 900,
+                                    color: '#fff', background: LEAGUE_TIERS[leagueData.tierIndex].color,
+                                    padding: '1px 5px', borderRadius: 4, letterSpacing: 1, flexShrink: 0,
+                                  }}>YOU</span>
+                                )}
+                              </div>
+                              {/* Score (arrows sorted) */}
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke={LEAGUE_TIERS[leagueData.tierIndex].color} strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+                                <span style={{ fontFamily: 'var(--font-display)', fontSize: 14, fontWeight: 800, color: ARROW_COLOR }}>{player.score}</span>
+                              </div>
+                            </button>
+                            {/* Promotion zone divider */}
+                            {showPromoLine && (
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px' }}>
+                                <div style={{ flex: 1, height: 1, background: '#50C878' }} />
+                                <span style={{ fontFamily: 'var(--font-display)', fontSize: 10, fontWeight: 800, color: '#50C878', letterSpacing: 1 }}>
+                                  <svg width="10" height="10" viewBox="0 0 24 24" fill="#50C878" stroke="none" style={{ verticalAlign: -1, marginRight: 4 }}><path d="M12 2l8 14H4z"/></svg>
+                                  PROMOTION ZONE
+                                  <svg width="10" height="10" viewBox="0 0 24 24" fill="#50C878" stroke="none" style={{ verticalAlign: -1, marginLeft: 4 }}><path d="M12 2l8 14H4z"/></svg>
+                                </span>
+                                <div style={{ flex: 1, height: 1, background: '#50C878' }} />
+                              </div>
+                            )}
+                            {/* Demotion zone divider */}
+                            {showDemoLine && (
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px' }}>
+                                <div style={{ flex: 1, height: 1, background: '#E74C3C' }} />
+                                <span style={{ fontFamily: 'var(--font-display)', fontSize: 10, fontWeight: 800, color: '#E74C3C', letterSpacing: 1 }}>
+                                  <svg width="10" height="10" viewBox="0 0 24 24" fill="#E74C3C" stroke="none" style={{ verticalAlign: -1, marginRight: 4, transform: 'rotate(180deg)' }}><path d="M12 2l8 14H4z"/></svg>
+                                  DEMOTION ZONE
+                                  <svg width="10" height="10" viewBox="0 0 24 24" fill="#E74C3C" stroke="none" style={{ verticalAlign: -1, marginLeft: 4, transform: 'rotate(180deg)' }}><path d="M12 2l8 14H4z"/></svg>
+                                </span>
+                                <div style={{ flex: 1, height: 1, background: '#E74C3C' }} />
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
+              </div>
+
+              {/* ── Sticky "Your Position" bar ── */}
+              {(() => {
+                const leaderboard = getLeaderboard(leagueData, userProfile);
+                const userIdx = leaderboard.findIndex(p => p.isUser);
+                const userRank = userIdx + 1;
+                const isPromo = userRank <= 5;
+                const isDemo = userRank > 25;
+                const tier = LEAGUE_TIERS[leagueData.tierIndex];
+                return (
+                  <div style={{
+                    padding: '10px 16px',
+                    borderTop: `1px solid ${theme.cardBorder}`,
+                    background: theme.cardBg,
+                    display: 'flex', alignItems: 'center', gap: 10,
+                    flexShrink: 0,
+                  }}>
+                    <div style={{
+                      width: 32, height: 32, borderRadius: 16,
+                      background: isPromo ? 'rgba(80,200,120,0.15)' : isDemo ? 'rgba(231,76,60,0.15)' : `${tier.color}15`,
+                      display: 'flex', alignItems: 'center', justifyContent: 'center',
+                      border: `2px solid ${isPromo ? '#50C878' : isDemo ? '#E74C3C' : tier.color}`,
+                    }}>
+                      <span style={{ fontFamily: 'var(--font-display)', fontSize: 14, fontWeight: 900, color: isPromo ? '#50C878' : isDemo ? '#E74C3C' : tier.color }}>{userRank}</span>
+                    </div>
+                    <div style={{ width: 28, height: 28, borderRadius: 14, overflow: 'hidden', flexShrink: 0, border: `2px solid ${tier.color}` }}
+                      dangerouslySetInnerHTML={{ __html: renderFlag(userProfile.flagId, 28) }} />
+                    <div style={{ flex: 1 }}>
+                      <span style={{ fontFamily: 'var(--font-display)', fontSize: 14, fontWeight: 800, color: ARROW_COLOR }}>{userProfile.username}</span>
+                      <span style={{ fontFamily: 'var(--font-display)', fontSize: 10, fontWeight: 800, color: isPromo ? '#50C878' : isDemo ? '#E74C3C' : theme.muted, marginLeft: 8 }}>
+                        {isPromo ? 'Promotion' : isDemo ? 'Demotion' : 'Safe'}
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke={tier.color} strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+                      <span style={{ fontFamily: 'var(--font-display)', fontSize: 16, fontWeight: 900, color: ARROW_COLOR }}>{leagueData.score || 0}</span>
+                    </div>
+                  </div>
+                );
+              })()}
+
+
+              {/* ── League Info Modal ── */}
+              {showLeagueInfo && (
+                <div style={{
+                  position: 'fixed', inset: 0, zIndex: 100,
+                  background: 'rgba(0,0,0,0.6)',
+                  backdropFilter: 'blur(16px)', WebkitBackdropFilter: 'blur(16px)',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  padding: 24, animation: 'fadeInScreen 0.3s ease-out',
+                }} onClick={() => setShowLeagueInfo(false)}>
+                  <div onClick={e => e.stopPropagation()} style={{
+                    width: '100%', maxWidth: 340,
+                    background: themeName === 'dark' ? 'rgba(20,20,36,0.97)' : 'rgba(255,255,255,0.98)',
+                    borderRadius: 24, padding: '32px 24px 24px',
+                    display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 20,
+                    border: `1px solid ${theme.cardBorder}`,
+                    boxShadow: '0 16px 48px rgba(0,0,0,0.3)',
+                  }}>
+                    <span style={{ fontFamily: 'var(--font-display)', fontSize: 20, fontWeight: 900, color: ARROW_COLOR }}>Leagues</span>
+
+                    {/* All tier shields */}
+                    <div style={{ display: 'flex', gap: 8, justifyContent: 'center', alignItems: 'flex-end' }}>
+                      {LEAGUE_TIERS.map((t, i) => {
+                        const isActive = i === leagueData.tierIndex;
+                        const sz = isActive ? 44 : 34;
+                        return (
+                          <div key={t.id} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
+                            <svg width={sz} height={sz} viewBox="0 0 72 72" style={{ opacity: i <= leagueData.tierIndex ? 1 : 0.35 }}>
+                              <defs><linearGradient id={`info-shield-${t.id}`} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={t.shieldGrad[0]} /><stop offset="100%" stopColor={t.shieldGrad[1]} /></linearGradient></defs>
+                              <path d="M36 4L8 16v20c0 18 12 28 28 32 16-4 28-14 28-32V16z" fill={`url(#info-shield-${t.id})`} stroke={t.accent} strokeWidth="2" />
+                              <path d="M36 12L14 22v14c0 14 10 22 22 26 12-4 22-12 22-26V22z" fill="rgba(255,255,255,0.15)" />
+                            </svg>
+                            {isActive && <div style={{ width: 4, height: 4, borderRadius: 2, background: t.color }} />}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Description */}
+                    <span style={{ fontFamily: 'var(--font-body)', fontSize: 14, color: theme.muted, textAlign: 'center', lineHeight: 1.6 }}>
+                      Finish in the <span style={{ color: '#50C878', fontWeight: 700 }}>top 5</span> to promote to a higher league. Finish in the <span style={{ color: '#E74C3C', fontWeight: 700 }}>bottom 5</span> to be demoted.
+                    </span>
+
+                    {/* How scoring works */}
+                    <div style={{ width: '100%', padding: '14px 16px', borderRadius: 14, background: theme.cardBg, border: `1px solid ${theme.cardBorder}` }}>
+                      <span style={{ fontFamily: 'var(--font-display)', fontSize: 12, fontWeight: 800, color: ARROW_COLOR, marginBottom: 8, display: 'block' }}>How scoring works:</span>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#50C878" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+                          <span style={{ fontSize: 13, color: theme.muted, lineHeight: 1.4 }}>Every arrow you sort out earns <span style={{ color: '#50C878', fontWeight: 700 }}>+1 point</span></span>
+                        </div>
+                        <div style={{ fontSize: 12, color: theme.muted, lineHeight: 1.5 }}>
+                          Play levels and daily challenges to sort arrows and climb the leaderboard!
+                        </div>
+                      </div>
+                    </div>
+
+                    <button onClick={() => setShowLeagueInfo(false)} style={{
+                      width: '100%', padding: '13px 0', borderRadius: 14, border: 'none',
+                      background: `linear-gradient(135deg, ${LEAGUE_TIERS[leagueData.tierIndex].shieldGrad[0]}, ${LEAGUE_TIERS[leagueData.tierIndex].shieldGrad[1]})`,
+                      color: '#fff', fontFamily: 'var(--font-display)', fontSize: 15, fontWeight: 800,
+                      cursor: 'pointer',
+                    }}>Got it</button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+          ) : selectTab === 'collections' ? (
+            <div style={{ flex: 1, overflowY: 'auto', padding: '16px', position: 'relative' }}>
+
+              {/* ═══ PROFILE CARD ═══ */}
+              <div style={{
+                background: theme.recordCardBg,
+                borderRadius: 20, padding: '24px 20px 20px',
+                marginBottom: 20,
+                border: `1px solid ${theme.cardBorder}`,
+                backdropFilter: 'blur(14px)', WebkitBackdropFilter: 'blur(14px)',
+                position: 'relative',
+              }}>
+                {/* Edit button */}
+                <button onClick={() => setShowProfileModal(true)} style={{
+                  position: 'absolute', top: 14, right: 14, width: 30, height: 30, borderRadius: 10,
+                  background: theme.cardBg, border: `1px solid ${theme.cardBorder}`, cursor: 'pointer',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  transition: 'transform 0.1s ease',
+                }}
+                onPointerDown={e => e.currentTarget.style.transform = 'scale(0.9)'}
+                onPointerUp={e => e.currentTarget.style.transform = 'scale(1)'}
+                onPointerLeave={e => e.currentTarget.style.transform = 'scale(1)'}
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke={theme.muted} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+                </button>
+
+                {/* Avatar row */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 18 }}>
+                  <div style={{
+                    width: 56, height: 56, borderRadius: 28, overflow: 'hidden', flexShrink: 0,
+                    border: `3px solid ${LEAGUE_TIERS[leagueData.tierIndex].color}`,
+                    boxShadow: `0 0 16px ${LEAGUE_TIERS[leagueData.tierIndex].color}30`,
+                  }} dangerouslySetInnerHTML={{ __html: renderFlag(userProfile.flagId, 56) }} />
+                  <div style={{ flex: 1 }}>
+                    <div style={{ fontFamily: 'var(--font-display)', fontSize: 18, fontWeight: 900, color: ARROW_COLOR, lineHeight: 1.2, marginBottom: 4 }}>
+                      {userProfile.username}
+                    </div>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '3px 10px 3px 6px', borderRadius: 10, background: `${LEAGUE_TIERS[leagueData.tierIndex].color}18` }}>
+                      <svg width="14" height="14" viewBox="0 0 72 72">
+                        <defs><linearGradient id="prof-shield" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={LEAGUE_TIERS[leagueData.tierIndex].shieldGrad[0]} /><stop offset="100%" stopColor={LEAGUE_TIERS[leagueData.tierIndex].shieldGrad[1]} /></linearGradient></defs>
+                        <path d="M36 4L8 16v20c0 18 12 28 28 32 16-4 28-14 28-32V16z" fill="url(#prof-shield)" />
+                      </svg>
+                      <span style={{ fontFamily: 'var(--font-display)', fontSize: 11, fontWeight: 800, color: LEAGUE_TIERS[leagueData.tierIndex].color }}>{LEAGUE_TIERS[leagueData.tierIndex].name.replace(' League', '')}</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Stats grid */}
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+                  {[
+                    { value: leagueData.score || 0, label: 'Arrows', icon: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#50C878" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg> },
+                    { value: totalCompleted, label: 'Cleared', icon: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#F59E0B" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5C7 4 7 7 7 7"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5C17 4 17 7 17 7"/><rect x="6" y="8" width="12" height="6" rx="1"/></svg> },
+                    { value: perfectCount, label: 'Perfect', icon: <svg width="16" height="16" viewBox="0 0 24 24" fill="#FFD700" stroke="#FFD700" strokeWidth="1.5"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg> },
+                  ].map((stat, si) => (
+                    <div key={si} style={{
+                      display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4,
+                      padding: '10px 6px', borderRadius: 14,
+                      background: theme.cardBg, border: `1px solid ${theme.cardBorder}`,
+                    }}>
+                      {stat.icon}
+                      <span style={{ fontFamily: 'var(--font-display)', fontSize: 20, fontWeight: 900, color: ARROW_COLOR }}>{stat.value}</span>
+                      <span style={{ fontFamily: 'var(--font-display)', fontSize: 9, fontWeight: 700, color: theme.muted, letterSpacing: 0.5 }}>{stat.label}</span>
+                    </div>
+                  ))}
+                </div>
+                <div style={{ marginTop: 12, textAlign: 'center' }}>
+                  <span style={{ fontFamily: 'var(--font-display)', fontSize: 10, fontWeight: 700, color: theme.muted, letterSpacing: 0.5 }}>
+                    Joined {new Date(userProfile.createdAt || Date.now()).toLocaleDateString('en-US', { month: 'short', year: 'numeric' })}
+                  </span>
+                </div>
+              </div>
+
+              {/* Profile Edit Modal */}
+              {showProfileModal && (
+                <div style={{
+                  position: 'fixed', inset: 0, zIndex: 100,
+                  background: 'rgba(0,0,0,0.6)',
+                  backdropFilter: 'blur(16px)', WebkitBackdropFilter: 'blur(16px)',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  padding: 24, animation: 'fadeInScreen 0.3s ease-out',
+                }} onClick={() => setShowProfileModal(false)}>
+                  <div onClick={e => e.stopPropagation()} style={{
+                    width: '100%', maxWidth: 340,
+                    background: themeName === 'dark' ? 'rgba(20,20,36,0.97)' : 'rgba(255,255,255,0.98)',
+                    borderRadius: 24, padding: '28px 24px',
+                    display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 20,
+                    border: `1px solid ${theme.cardBorder}`,
+                    boxShadow: '0 16px 48px rgba(0,0,0,0.3)',
+                  }}>
+                    <span style={{ fontFamily: 'var(--font-display)', fontSize: 20, fontWeight: 900, color: ARROW_COLOR }}>Edit Profile</span>
+                    <div style={{
+                      display: 'flex', alignItems: 'center', gap: 12, width: '100%',
+                      padding: '12px 14px', borderRadius: 14,
+                      background: theme.cardBg, border: `1px solid ${theme.cardBorder}`,
+                    }}>
+                      <div style={{ width: 36, height: 36, borderRadius: 18, overflow: 'hidden', flexShrink: 0 }}
+                        dangerouslySetInnerHTML={{ __html: renderFlag(userProfile.flagId, 36) }} />
+                      <input type="text" value={userProfile.username}
+                        onChange={e => setUserProfile(p => ({ ...p, username: e.target.value.slice(0, 20) }))}
+                        maxLength={20}
+                        style={{ flex: 1, border: 'none', outline: 'none', background: 'transparent', fontFamily: 'var(--font-display)', fontSize: 15, fontWeight: 700, color: ARROW_COLOR }} />
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke={theme.muted} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+                    </div>
+                    <div style={{ width: '100%', display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <span style={{ fontFamily: 'var(--font-display)', fontSize: 12, fontWeight: 800, color: theme.muted, letterSpacing: 0.5 }}>Choose your flag</span>
+                      <div style={{ flex: 1, height: 1, background: theme.divider }} />
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: 6, width: '100%' }}>
+                      {FLAGS.map(f => (
+                        <button key={f.id} onClick={() => setUserProfile(p => ({ ...p, flagId: f.id }))} style={{
+                          width: '100%', aspectRatio: '1', borderRadius: 10,
+                          border: f.id === userProfile.flagId ? '2px solid #4A6CF7' : `1px solid ${theme.cardBorder}`,
+                          background: f.id === userProfile.flagId ? 'rgba(74,108,247,0.1)' : theme.cardBg,
+                          cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center',
+                          padding: 0, position: 'relative', transition: 'transform 0.1s ease',
+                        }}
+                        onPointerDown={e => e.currentTarget.style.transform = 'scale(0.9)'}
+                        onPointerUp={e => e.currentTarget.style.transform = 'scale(1)'}
+                        onPointerLeave={e => e.currentTarget.style.transform = 'scale(1)'}
+                        >
+                          <div dangerouslySetInnerHTML={{ __html: renderFlag(f.id, 28) }} />
+                          {f.id === userProfile.flagId && (
+                            <div style={{ position: 'absolute', top: 1, right: 1, width: 12, height: 12, borderRadius: 6, background: '#4A6CF7', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                              <svg width="7" height="7" viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                            </div>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                    <button onClick={() => { saveProfile(userProfile); setShowProfileModal(false); }} style={{
+                      width: '100%', padding: '13px 0', borderRadius: 14, border: 'none',
+                      background: `linear-gradient(135deg, ${LEAGUE_TIERS[leagueData.tierIndex].shieldGrad[0]}, ${LEAGUE_TIERS[leagueData.tierIndex].shieldGrad[1]})`,
+                      color: '#fff', fontFamily: 'var(--font-display)', fontSize: 15, fontWeight: 800, cursor: 'pointer',
+                    }}>Save</button>
+                    <button onClick={() => setShowProfileModal(false)} style={{
+                      width: '100%', padding: '12px 0', borderRadius: 14, border: `1px solid ${theme.cardBorder}`,
+                      background: 'transparent', color: theme.muted, fontFamily: 'var(--font-display)', fontSize: 14, fontWeight: 800, cursor: 'pointer',
+                    }}>Cancel</button>
+                  </div>
+                </div>
+              )}
+
+              {/* Records section */}
+              <div style={{ marginBottom: 24 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14 }}>
+                  <span style={{ fontFamily: 'var(--font-display)', fontSize: 16, fontWeight: 900, color: theme.sectionTitle, letterSpacing: 1 }}>RECORDS</span>
+                  <div style={{ flex: 1, height: 1, background: theme.divider }} />
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
+                  {records.map((r, i) => (
+                    <button key={i} onClick={() => setCollectionDetail({ type: 'record', ...r })} style={{
+                      background: theme.recordCardBg, borderRadius: 16, padding: '18px 10px',
+                      display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8,
+                      border: `1px solid ${theme.cardBorder}`, cursor: 'pointer',
+                      backdropFilter: 'blur(12px)', WebkitBackdropFilter: 'blur(12px)',
+                      transition: 'transform 0.15s ease',
+                    }}
+                    onPointerDown={e => e.currentTarget.style.transform = 'scale(0.95)'}
+                    onPointerUp={e => e.currentTarget.style.transform = 'scale(1)'}
+                    onPointerLeave={e => e.currentTarget.style.transform = 'scale(1)'}
+                    >
+                      <div style={{ width: 32, height: 32, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>{r.icon}</div>
+                      <span style={{ fontFamily: 'var(--font-display)', fontSize: 24, fontWeight: 900, color: theme.recordCardText }}>{r.value}</span>
+                      <span style={{ fontFamily: 'var(--font-display)', fontSize: 10, fontWeight: 700, color: theme.muted, textAlign: 'center', lineHeight: 1.3 }}>{r.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Awards section */}
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14 }}>
+                  <span style={{ fontFamily: 'var(--font-display)', fontSize: 16, fontWeight: 900, color: theme.sectionTitle, letterSpacing: 1 }}>AWARDS</span>
+                  <div style={{ flex: 1, height: 1, background: theme.divider }} />
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
+                  {badges.map((b, i) => {
+                    const bUnlocked = b.progress >= b.target;
+                    const pct = (b.progress / b.target) * 100;
+                    return (
+                      <button key={i} onClick={() => setCollectionDetail({ type: 'badge', ...b, unlocked: bUnlocked })} style={{
+                        background: bUnlocked ? theme.recordCardBg : theme.cardBg,
+                        borderRadius: 16, padding: '16px 8px',
+                        display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6,
+                        border: `1px solid ${bUnlocked ? theme.cardBorder : theme.cardBorder}`,
+                        opacity: bUnlocked ? 1 : 0.7, cursor: 'pointer',
+                        backdropFilter: 'blur(12px)', WebkitBackdropFilter: 'blur(12px)',
+                        transition: 'transform 0.15s ease',
+                      }}
+                      onPointerDown={e => e.currentTarget.style.transform = 'scale(0.95)'}
+                      onPointerUp={e => e.currentTarget.style.transform = 'scale(1)'}
+                      onPointerLeave={e => e.currentTarget.style.transform = 'scale(1)'}
+                      >
+                        <div style={{ width: 30, height: 30, display: 'flex', alignItems: 'center', justifyContent: 'center', opacity: bUnlocked ? 1 : 0.4 }}>{b.icon}</div>
+                        <span style={{ fontFamily: 'var(--font-display)', fontSize: 10, fontWeight: 800, color: bUnlocked ? theme.recordCardText : ARROW_COLOR, textAlign: 'center', lineHeight: 1.3 }}>{b.label}</span>
+                        {!bUnlocked && (
+                          <div style={{ width: '85%' }}>
+                            <div style={{ height: 4, borderRadius: 2, background: theme.progressBg, overflow: 'hidden' }}>
+                              <div style={{ height: '100%', borderRadius: 2, width: `${pct}%`, background: 'linear-gradient(90deg, #F59E0B, #FF6B00)', transition: 'width 0.5s ease' }} />
+                            </div>
+                            <span style={{ fontSize: 8, color: theme.muted, fontFamily: 'var(--font-display)', display: 'block', textAlign: 'center', marginTop: 3 }}>{b.progress} / {b.target}</span>
+                          </div>
+                        )}
+                        {bUnlocked && <span style={{ fontSize: 8, color: theme.muted, fontFamily: 'var(--font-display)' }}>Earned</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* ═══ DAILY CHALLENGES ═══ */}
+              <div style={{ marginTop: 24 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14 }}>
+                  <span style={{ fontFamily: 'var(--font-display)', fontSize: 16, fontWeight: 900, color: theme.sectionTitle, letterSpacing: 1 }}>DAILY CHALLENGES</span>
+                  <div style={{ flex: 1, height: 1, background: theme.divider }} />
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
+                  {CHALLENGE_MONTHS.map((cm, mi) => {
+                    const monthPrefix = `${cm.year}-${String(cm.month).padStart(2, '0')}`;
+                    const daysInMonth = new Date(cm.year, cm.month, 0).getDate();
+                    const completedDays = Object.keys(dailyProgress).filter(d => d.startsWith(monthPrefix)).length;
+                    const pct = Math.min(100, (completedDays / daysInMonth) * 100);
+                    const isComplete = completedDays >= daysInMonth;
+                    const monthShort = new Date(cm.year, cm.month - 1).toLocaleDateString('en-US', { month: 'short' });
+                    return (
+                      <button key={mi} onClick={() => setSelectTab('challenges')} style={{
+                        background: isComplete ? theme.recordCardBg : theme.cardBg,
+                        borderRadius: 16, padding: '14px 8px',
+                        display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6,
+                        border: `1px solid ${isComplete ? '#50C87840' : theme.cardBorder}`,
+                        cursor: 'pointer',
+                        backdropFilter: 'blur(12px)', WebkitBackdropFilter: 'blur(12px)',
+                        transition: 'transform 0.15s ease',
+                        opacity: completedDays > 0 || cm.month <= new Date().getMonth() + 1 ? 1 : 0.5,
+                      }}
+                      onPointerDown={e => e.currentTarget.style.transform = 'scale(0.95)'}
+                      onPointerUp={e => e.currentTarget.style.transform = 'scale(1)'}
+                      onPointerLeave={e => e.currentTarget.style.transform = 'scale(1)'}
+                      >
+                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke={isComplete ? '#50C878' : completedDays > 0 ? '#F59E0B' : theme.muted} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                          <rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>
+                          {isComplete && <polyline points="9 16 11 18 15 14" stroke="#50C878" strokeWidth="2"/>}
+                        </svg>
+                        <span style={{ fontFamily: 'var(--font-display)', fontSize: 13, fontWeight: 800, color: isComplete ? '#50C878' : ARROW_COLOR }}>{monthShort}</span>
+                        <span style={{ fontFamily: 'var(--font-display)', fontSize: 9, fontWeight: 700, color: theme.muted }}>{completedDays} / {daysInMonth}</span>
+                        <div style={{ width: '85%', height: 4, borderRadius: 2, background: theme.progressBg, overflow: 'hidden' }}>
+                          <div style={{ height: '100%', borderRadius: 2, width: `${pct}%`, background: isComplete ? 'linear-gradient(90deg, #50C878, #2ECC71)' : 'linear-gradient(90deg, #F59E0B, #FF6B00)', transition: 'width 0.5s ease' }} />
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* ── Collection Detail Modal ── */}
+              {collectionDetail && (
+                <div style={{
+                  position: 'fixed', inset: 0, zIndex: 100,
+                  background: 'rgba(0,0,0,0.6)',
+                  backdropFilter: 'blur(16px)', WebkitBackdropFilter: 'blur(16px)',
+                  display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
+                  padding: 24,
+                  animation: 'fadeInScreen 0.3s ease-out',
+                }} onClick={() => setCollectionDetail(null)}>
+                  <div onClick={e => e.stopPropagation()} style={{
+                    width: '100%', maxWidth: 340,
+                    background: themeName === 'dark' ? 'rgba(20,20,36,0.95)' : 'rgba(255,255,255,0.97)',
+                    borderRadius: 24, padding: '40px 28px 28px',
+                    display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 16,
+                    border: `1px solid ${theme.cardBorder}`,
+                    boxShadow: '0 16px 48px rgba(0,0,0,0.3)',
+                  }}>
+                    {/* Large icon */}
+                    <div style={{
+                      width: 80, height: 80, borderRadius: 20,
+                      background: theme.recordCardBg,
+                      border: `1px solid ${theme.cardBorder}`,
+                      display: 'flex', alignItems: 'center', justifyContent: 'center',
+                    }}>
+                      <div style={{ transform: 'scale(1.8)' }}>{collectionDetail.icon}</div>
+                    </div>
+
+                    {/* Value (for records) */}
+                    {collectionDetail.type === 'record' && (
+                      <span style={{ fontFamily: 'var(--font-display)', fontSize: 48, fontWeight: 900, color: ARROW_COLOR, lineHeight: 1 }}>{collectionDetail.value}</span>
+                    )}
+
+                    {/* Label */}
+                    <span style={{ fontFamily: 'var(--font-display)', fontSize: 20, fontWeight: 800, color: ARROW_COLOR, textAlign: 'center' }}>{collectionDetail.label}</span>
+
+                    {/* Description */}
+                    <span style={{ fontFamily: 'var(--font-body)', fontSize: 14, color: theme.muted, textAlign: 'center', lineHeight: 1.5 }}>
+                      {collectionDetail.type === 'record' ? collectionDetail.sub : collectionDetail.desc}
+                    </span>
+
+                    {/* Progress for badges */}
+                    {collectionDetail.type === 'badge' && (
+                      <div style={{ width: '100%', marginTop: 4 }}>
+                        {collectionDetail.unlocked ? (
+                          <div style={{
+                            padding: '8px 16px', borderRadius: 10,
+                            background: 'rgba(80,200,120,0.12)',
+                            border: '1px solid rgba(80,200,120,0.3)',
+                            textAlign: 'center',
+                          }}>
+                            <span style={{ fontFamily: 'var(--font-display)', fontSize: 13, fontWeight: 800, color: '#50C878' }}>
+                              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#50C878" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" style={{ verticalAlign: -2, marginRight: 6 }}><polyline points="20 6 9 17 4 12"/></svg>
+                              Unlocked
+                            </span>
+                          </div>
+                        ) : (
+                          <div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
+                              <span style={{ fontFamily: 'var(--font-display)', fontSize: 11, color: theme.muted }}>Progress</span>
+                              <span style={{ fontFamily: 'var(--font-display)', fontSize: 11, fontWeight: 800, color: ARROW_COLOR }}>{collectionDetail.progress} / {collectionDetail.target}</span>
+                            </div>
+                            <div style={{ height: 8, borderRadius: 4, background: theme.progressBg, overflow: 'hidden' }}>
+                              <div style={{ height: '100%', borderRadius: 4, width: `${(collectionDetail.progress / collectionDetail.target) * 100}%`, background: 'linear-gradient(90deg, #F59E0B, #FF6B00)', transition: 'width 0.5s ease' }} />
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Close button */}
+                    <button onClick={() => setCollectionDetail(null)} style={{
+                      width: '100%', padding: '12px 0', borderRadius: 14, border: `1px solid ${theme.cardBorder}`,
+                      background: 'transparent', cursor: 'pointer', marginTop: 8,
+                      fontFamily: 'var(--font-display)', fontSize: 14, fontWeight: 800, color: theme.muted,
+                      transition: 'transform 0.1s ease',
+                    }}
+                    onPointerDown={e => e.currentTarget.style.transform = 'scale(0.97)'}
+                    onPointerUp={e => e.currentTarget.style.transform = 'scale(1)'}
+                    onPointerLeave={e => e.currentTarget.style.transform = 'scale(1)'}
+                    >Close</button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+          ) : selectTab === 'settings' ? (
+            <div style={{ flex: 1, overflowY: 'auto', padding: '16px' }}>
+              {/* Theme */}
+              <div style={{ marginBottom: 24 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14 }}>
+                  <span style={{ fontFamily: 'var(--font-display)', fontSize: 16, fontWeight: 900, color: theme.sectionTitle, letterSpacing: 1 }}>APPEARANCE</span>
+                  <div style={{ flex: 1, height: 1, background: theme.divider }} />
+                </div>
+                <button onClick={toggleTheme} style={{
+                  width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                  padding: '14px 16px', borderRadius: 14,
+                  background: theme.cardBg, border: `1px solid ${theme.cardBorder}`,
+                  cursor: 'pointer', transition: 'all 0.2s',
+                }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                    <span style={{ fontSize: 20 }}>{themeName === 'light' ? <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={ARROW_COLOR} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg> : <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#FFD700" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>}</span>
+                    <div style={{ textAlign: 'left' }}>
+                      <div style={{ fontFamily: 'var(--font-display)', fontSize: 14, fontWeight: 800, color: ARROW_COLOR }}>{themeName === 'light' ? 'Dark Mode' : 'Light Mode'}</div>
+                      <div style={{ fontSize: 11, color: theme.muted, marginTop: 2 }}>Currently: {themeName === 'light' ? 'Light' : 'Dark'}</div>
+                    </div>
+                  </div>
+                  <div style={{ width: 44, height: 24, borderRadius: 12, background: themeName === 'dark' ? '#4A6CF7' : theme.divider, position: 'relative', transition: 'background 0.3s' }}>
+                    <div style={{ width: 20, height: 20, borderRadius: '50%', background: '#fff', position: 'absolute', top: 2, left: themeName === 'dark' ? 22 : 2, transition: 'left 0.3s', boxShadow: '0 1px 3px rgba(0,0,0,0.2)' }} />
+                  </div>
+                </button>
+              </div>
+
+              {/* Sound */}
+              <div style={{ marginBottom: 24 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14 }}>
+                  <span style={{ fontFamily: 'var(--font-display)', fontSize: 16, fontWeight: 900, color: theme.sectionTitle, letterSpacing: 1 }}>SOUND</span>
+                  <div style={{ flex: 1, height: 1, background: theme.divider }} />
+                </div>
+                <button onClick={() => {
+                  const settings = JSON.parse(localStorage.getItem('2pg_settings') || '{}');
+                  settings.sound = settings.sound === false ? true : false;
+                  localStorage.setItem('2pg_settings', JSON.stringify(settings));
+                  setSoundEnabled(settings.sound);
+                  soundToggleCountRef.current++;
+                  clearTimeout(soundToggleTimerRef.current);
+                  soundToggleTimerRef.current = setTimeout(() => { soundToggleCountRef.current = 0; }, 2000);
+                  if (soundToggleCountRef.current >= 5) { soundToggleCountRef.current = 0; if (!testMode) setShowTestPassword(true); }
+                }} style={{
+                  width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                  padding: '14px 16px', borderRadius: 14,
+                  background: theme.cardBg, border: `1px solid ${theme.cardBorder}`, cursor: 'pointer',
+                }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={ARROW_COLOR} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">{soundEnabled ? <><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></> : <><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></>}</svg>
+                    <div style={{ textAlign: 'left' }}>
+                      <div style={{ fontFamily: 'var(--font-display)', fontSize: 14, fontWeight: 800, color: ARROW_COLOR }}>Sound Effects</div>
+                      <div style={{ fontSize: 11, color: theme.muted, marginTop: 2 }}>{soundEnabled ? 'On' : 'Off'}</div>
+                    </div>
+                  </div>
+                  <div style={{ width: 44, height: 24, borderRadius: 12, background: soundEnabled ? '#4A6CF7' : theme.divider, position: 'relative', transition: 'background 0.3s' }}>
+                    <div style={{ width: 20, height: 20, borderRadius: '50%', background: '#fff', position: 'absolute', top: 2, left: soundEnabled ? 22 : 2, transition: 'left 0.3s', boxShadow: '0 1px 3px rgba(0,0,0,0.2)' }} />
+                  </div>
+                </button>
+              </div>
+
+              {/* Language */}
+              <div style={{ marginBottom: 24 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14 }}>
+                  <span style={{ fontFamily: 'var(--font-display)', fontSize: 16, fontWeight: 900, color: theme.sectionTitle, letterSpacing: 1 }}>LANGUAGE</span>
+                  <div style={{ flex: 1, height: 1, background: theme.divider }} />
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 16px', borderRadius: 14, background: theme.cardBg, border: `1px solid ${theme.cardBorder}` }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={ARROW_COLOR} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+                    <div style={{ textAlign: 'left' }}>
+                      <div style={{ fontFamily: 'var(--font-display)', fontSize: 14, fontWeight: 800, color: ARROW_COLOR }}>English</div>
+                      <div style={{ fontSize: 11, color: theme.muted, marginTop: 2 }}>More languages coming soon</div>
+                    </div>
+                  </div>
+                  <span style={{ color: theme.muted, fontSize: 11, fontFamily: 'var(--font-display)' }}>EN</span>
+                </div>
+              </div>
+
+              {/* Legal */}
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14 }}>
+                  <span style={{ fontFamily: 'var(--font-display)', fontSize: 16, fontWeight: 900, color: theme.sectionTitle, letterSpacing: 1 }}>LEGAL</span>
+                  <div style={{ flex: 1, height: 1, background: theme.divider }} />
+                </div>
+                <a href="/privacy" target="_blank" rel="noopener noreferrer" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 16px', borderRadius: 14, textDecoration: 'none', background: theme.cardBg, border: `1px solid ${theme.cardBorder}`, marginBottom: 10 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke={ARROW_COLOR} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                    <span style={{ fontFamily: 'var(--font-display)', fontSize: 14, fontWeight: 800, color: ARROW_COLOR }}>Privacy Policy</span>
+                  </div>
+                  <span style={{ color: theme.muted, fontSize: 16 }}>›</span>
+                </a>
+                <a href="/terms" target="_blank" rel="noopener noreferrer" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 16px', borderRadius: 14, textDecoration: 'none', background: theme.cardBg, border: `1px solid ${theme.cardBorder}` }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke={ARROW_COLOR} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+                    <span style={{ fontFamily: 'var(--font-display)', fontSize: 14, fontWeight: 800, color: ARROW_COLOR }}>Terms of Service</span>
+                  </div>
+                  <span style={{ color: theme.muted, fontSize: 16 }}>›</span>
+                </a>
+              </div>
+
+              {/* Password prompt (hidden) */}
+              {showTestPassword && (
+                <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }} onClick={() => setShowTestPassword(false)}>
+                  <div onClick={e => e.stopPropagation()} style={{ background: theme.cardBg, borderRadius: 16, padding: 24, width: 260, boxShadow: '0 20px 60px rgba(0,0,0,0.3)' }}>
+                    <div style={{ fontFamily: 'var(--font-display)', fontSize: 14, fontWeight: 800, color: ARROW_COLOR, marginBottom: 12 }}>Enter Password</div>
+                    <input type="password" autoFocus placeholder="Password" onKeyDown={e => { if (e.key === 'Enter') { if (e.target.value === 'nar') { enterTestMode(); setShowTestPassword(false); } else { e.target.value = ''; e.target.style.borderColor = '#E74C3C'; setTimeout(() => { e.target.style.borderColor = theme.cardBorder; }, 1000); } } }} style={{ width: '100%', padding: '10px 12px', borderRadius: 10, border: `2px solid ${theme.cardBorder}`, background: theme.bg, color: ARROW_COLOR, fontSize: 14, fontFamily: 'var(--font-display)', outline: 'none', boxSizing: 'border-box' }} />
+                    <div style={{ fontSize: 11, color: theme.muted, marginTop: 8, textAlign: 'center' }}>Press Enter to confirm</div>
+                  </div>
+                </div>
+              )}
+
+              {/* Test Panel button */}
+              {testMode && (
+                <div style={{ marginBottom: 24, marginTop: 24 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14 }}>
+                    <span style={{ fontFamily: 'var(--font-display)', fontSize: 16, fontWeight: 900, color: '#E74C3C', letterSpacing: 1 }}>DEV</span>
+                    <div style={{ flex: 1, height: 1, background: theme.divider }} />
+                  </div>
+                  <button onClick={() => setShowTestPanel(true)} style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 16px', borderRadius: 14, background: theme.cardBg, border: `1px solid ${theme.cardBorder}`, cursor: 'pointer' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#E74C3C" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
+                      <div style={{ textAlign: 'left' }}>
+                        <div style={{ fontFamily: 'var(--font-display)', fontSize: 14, fontWeight: 800, color: ARROW_COLOR }}>Test Panel</div>
+                        <div style={{ fontSize: 11, color: theme.muted, marginTop: 2 }}>Auto-solve any level</div>
+                      </div>
+                    </div>
+                    <span style={{ color: theme.muted, fontSize: 16 }}>›</span>
+                  </button>
+
+                  {/* Reset Levels button */}
+                  <button onClick={() => {
+                    setProgress({ completed: {}, unlocked: 1, hints: 99 });
+                    setPhase('levelSelect');
+                    setSelectTab('home');
+                  }} style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 16px', borderRadius: 14, background: theme.cardBg, border: `1px solid ${theme.cardBorder}`, cursor: 'pointer', marginTop: 8 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#E74C3C" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
+                      <div style={{ textAlign: 'left' }}>
+                        <div style={{ fontFamily: 'var(--font-display)', fontSize: 14, fontWeight: 800, color: ARROW_COLOR }}>Reset Levels</div>
+                        <div style={{ fontSize: 11, color: theme.muted, marginTop: 2 }}>Reset progress to Level 1</div>
+                      </div>
+                    </div>
+                    <span style={{ color: theme.muted, fontSize: 16 }}>›</span>
+                  </button>
+
+                  <button onClick={exitTestMode} style={{ width: '100%', padding: '10px 16px', borderRadius: 10, marginTop: 12, background: 'rgba(231,76,60,0.1)', border: '1px solid rgba(231,76,60,0.3)', color: '#E74C3C', fontFamily: 'var(--font-display)', fontSize: 11, fontWeight: 700, cursor: 'pointer', letterSpacing: 0.5 }}>EXIT TEST MODE — RESTORE SAVED PROGRESS</button>
+                </div>
+              )}
+
+              <div style={{ textAlign: 'center', marginTop: 32, color: theme.muted, fontSize: 11, fontFamily: 'var(--font-display)' }}>Arrow Sort Out v1.0</div>
+
+              {/* Test Panel Overlay */}
+              {showTestPanel && (
+                <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.7)', display: 'flex', flexDirection: 'column', zIndex: 100 }}>
+                  <div style={{ flex: 1, display: 'flex', flexDirection: 'column', background: theme.bg, marginTop: 40, borderRadius: '20px 20px 0 0', overflow: 'hidden' }}>
+                    <div style={{ padding: '16px 20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: `1px solid ${theme.cardBorder}` }}>
+                      <div>
+                        <div style={{ fontFamily: 'var(--font-display)', fontSize: 18, fontWeight: 900, color: '#E74C3C' }}>Test Panel</div>
+                        <div style={{ fontSize: 11, color: theme.muted }}>Select a level to auto-solve</div>
+                      </div>
+                      <button onClick={() => setShowTestPanel(false)} style={{ width: 36, height: 36, borderRadius: '50%', background: theme.buttonBg, border: 'none', cursor: 'pointer', fontSize: 18, color: ARROW_COLOR, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>✕</button>
+                    </div>
+                    <div style={{ padding: '12px 20px', borderBottom: `1px solid ${theme.cardBorder}`, display: 'flex', gap: 8 }}>
+                      <input data-test-level-input type="number" placeholder="Level #" min="1" max={LEVELS.length} onKeyDown={e => { if (e.key === 'Enter') { const id = parseInt(e.target.value); const level = LEVELS.find(l => l.id === id); if (level) { setShowTestPanel(false); loadLevel(id); } } }} style={{ flex: 1, padding: '10px 12px', borderRadius: 10, border: `2px solid ${theme.cardBorder}`, background: theme.bg, color: ARROW_COLOR, fontSize: 14, fontFamily: 'var(--font-display)', outline: 'none' }} />
+                      <button onClick={() => { const input = document.querySelector('[data-test-level-input]'); if (!input) return; const id = parseInt(input.value); const level = LEVELS.find(l => l.id === id); if (level) { setShowTestPanel(false); loadLevel(id); } }} style={{ padding: '10px 16px', borderRadius: 10, background: '#E74C3C', border: 'none', color: '#fff', fontFamily: 'var(--font-display)', fontSize: 12, fontWeight: 800, cursor: 'pointer' }}>GO</button>
+                    </div>
+                    <div style={{ flex: 1, padding: 12, display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 8, alignContent: 'start', overflowY: 'auto' }}>
+                      {LEVELS.map(level => (
+                        <button key={level.id} onClick={() => { setShowTestPanel(false); loadLevel(level.id); }} style={{ aspectRatio: '1', borderRadius: 12, background: progress.completed[level.id] ? theme.completedBg : theme.cardBg, border: progress.completed[level.id] ? `2px solid ${theme.completedBorder}` : `1px solid ${theme.cardBorder}`, cursor: 'pointer', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 2 }}>
+                          <span style={{ fontFamily: 'var(--font-display)', fontSize: 16, fontWeight: 800, color: progress.completed[level.id] ? '#50C878' : ARROW_COLOR }}>{level.id}</span>
+                          <span style={{ fontSize: 8, color: theme.muted }}>{level.arrows.length} arrows</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : null}
+        </div>
+
+        {/* ── Bottom Navigation ── */}
+        <div style={{
+          display: 'flex', padding: '10px 12px 14px',
+          borderTop: `1px solid ${theme.cardBorder}`,
+          background: theme.cardBg,
+          backdropFilter: 'blur(12px)', WebkitBackdropFilter: 'blur(12px)',
+        }}>
+          {bottomTabs.map(tab => {
+            const active = selectTab === tab.id;
+            return (
+              <button key={tab.id} onClick={() => setSelectTab(tab.id)} style={{
+                flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center',
+                gap: 4, padding: '6px 0', border: 'none', cursor: 'pointer',
+                background: 'transparent', color: active ? '#4A6CF7' : theme.navInactive,
+                transition: 'color 0.2s ease',
+              }}>
+                {renderBottomIcon(tab, active)}
+                <span style={{ fontFamily: 'var(--font-display)', fontSize: 10, fontWeight: 700, letterSpacing: 0.5 }}>{tab.label}</span>
+                {active && <div style={{ width: 4, height: 4, borderRadius: '50%', background: '#4A6CF7', marginTop: -1 }} />}
               </button>
             );
           })}
@@ -860,15 +2567,15 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
       }}>
         <div style={{ fontSize: 48 }}>💔</div>
         <div style={{ fontFamily: 'var(--font-display)', fontSize: 22, fontWeight: 900 }}>OUT OF HEARTS</div>
-        <div style={{ fontSize: 13, color: '#999', textAlign: 'center', maxWidth: 250, lineHeight: 1.5 }}>
+        <div style={{ fontSize: 13, color: theme.muted, textAlign: 'center', maxWidth: 250, lineHeight: 1.5 }}>
           You ran out of hearts on this level.<br/>Restart to try again!
         </div>
         <HeartsHUD hearts={hearts} maxHearts={MAX_HEARTS} regenTimeLeft={0} />
         <div style={{ display: 'flex', gap: 12, marginTop: 16 }}>
-          <button onClick={() => { setPhase('levelSelect'); sounds.tap(); }} style={{
-            padding: '12px 28px', background: 'rgba(0,0,0,0.04)', border: '1px solid rgba(0,0,0,0.08)',
-            borderRadius: 12, color: '#666', fontFamily: 'var(--font-display)', fontSize: 13, fontWeight: 700, cursor: 'pointer',
-          }}>LEVELS</button>
+          <button onClick={() => { setSelectTab(activeDailyDate ? 'challenges' : 'home'); setActiveDailyDate(null); setPhase('levelSelect'); sounds.tap(); }} style={{
+            padding: '12px 28px', background: theme.subtle, border: `1px solid ${theme.divider}`,
+            borderRadius: 12, color: theme.muted, fontFamily: 'var(--font-display)', fontSize: 13, fontWeight: 700, cursor: 'pointer',
+          }}>HOME</button>
           <button onClick={() => { loadLevel(currentLevelId); sounds.tap(); }} style={{
             padding: '12px 28px', background: ARROW_COLOR, border: 'none', borderRadius: 12,
             color: '#fff', fontFamily: 'var(--font-display)', fontSize: 14, fontWeight: 800, cursor: 'pointer',
@@ -879,48 +2586,8 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
     );
   }
 
-  // ═══ Level Complete ═══
-  if (levelComplete) {
-    const perfect = heartsLost === 0;
-    return (
-      <div style={{
-        display: 'flex', flexDirection: 'column', height: '100%',
-        alignItems: 'center', justifyContent: 'center',
-        background: BG_COLOR, color: ARROW_COLOR, gap: 14,
-        animation: 'arrowFadeInUp 0.4s ease',
-      }}>
-        <div style={{ fontSize: 52, animation: 'arrowPopIn 0.5s cubic-bezier(0.34,1.56,0.64,1)' }}>
-          {perfect ? '⭐' : '🎉'}
-        </div>
-        <div style={{
-          fontFamily: 'var(--font-display)', fontSize: 24, fontWeight: 900,
-          letterSpacing: 2, color: perfect ? '#FFB800' : '#50C878',
-        }}>{perfect ? 'PERFECT!' : 'CLEARED!'}</div>
-        <div style={{ fontSize: 12, color: '#999', fontFamily: 'var(--font-display)' }}>
-          Level {currentLevelId} · {moveCount} moves
-          {heartsLost > 0 && ` · ${heartsLost} ❤️ lost`}
-        </div>
-        <HeartsHUD hearts={hearts} maxHearts={MAX_HEARTS} regenTimeLeft={0} />
-        <div style={{ display: 'flex', gap: 12, marginTop: 20 }}>
-          <button onClick={() => { setPhase('levelSelect'); sounds.tap(); }} style={{
-            padding: '12px 24px', background: 'rgba(0,0,0,0.04)', border: '1px solid rgba(0,0,0,0.08)',
-            borderRadius: 12, color: '#666', fontFamily: 'var(--font-display)', fontSize: 12, fontWeight: 700, cursor: 'pointer',
-          }}>LEVELS</button>
-          <button onClick={handleRestart} style={{
-            padding: '12px 24px', background: 'rgba(0,0,0,0.04)', border: '1px solid rgba(0,0,0,0.08)',
-            borderRadius: 12, color: '#666', fontFamily: 'var(--font-display)', fontSize: 12, fontWeight: 700, cursor: 'pointer',
-          }}>RETRY</button>
-          {currentLevelId < LEVELS.length && (
-            <button onClick={handleNext} style={{
-              padding: '12px 32px', background: ARROW_COLOR, border: 'none', borderRadius: 12,
-              color: '#fff', fontFamily: 'var(--font-display)', fontSize: 13, fontWeight: 800, cursor: 'pointer',
-              boxShadow: '0 4px 16px rgba(26,26,46,0.3)',
-            }}>NEXT →</button>
-          )}
-        </div>
-      </div>
-    );
-  }
+  // ═══ Level Complete ═══ (handled as overlay on board → auto-returns to level select)
+
 
   // ═══ Playing ═══
   if (!currentLevel) return null;
@@ -936,23 +2603,54 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
       userSelect: 'none', WebkitUserSelect: 'none',
       position: 'relative',
     }}>
-      {/* HUD */}
+      {/* Top HUD */}
       <div style={{
         display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-        padding: '6px 14px', borderBottom: '1px solid rgba(0,0,0,0.06)',
-        background: 'rgba(255,255,255,0.4)',
+        padding: '8px 14px', flexShrink: 0,
       }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <button onClick={() => { setPhase('levelSelect'); sounds.tap(); }} style={{
-            width: 30, height: 30, borderRadius: 8, background: 'rgba(0,0,0,0.04)',
-            border: '1px solid rgba(0,0,0,0.06)', cursor: 'pointer',
-            display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 13, color: '#999',
-          }}>⚙</button>
-          <div style={{ fontFamily: 'var(--font-display)', fontSize: 13, fontWeight: 800 }}>
-            Level {currentLevelId}
-          </div>
+        {/* Left: Back + Restart */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <button onClick={() => {
+            if (activeDailyDate) {
+              setActiveDailyDate(null);
+              setSelectTab('challenges');
+            } else {
+              // Save game state so user can resume
+              setSavedGameState({
+                levelId: currentLevelId,
+                arrows: arrows.map(a => ({ ...a, points: a.points.map(p => [...p]) })),
+                hearts,
+                heartsLost,
+                moveCount,
+              });
+              setSelectTab('home');
+            }
+            setPhase('levelSelect');
+            sounds.tap();
+          }} style={{
+            width: 36, height: 36, borderRadius: '50%', background: theme.buttonBg,
+            border: 'none', cursor: 'pointer',
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            fontSize: 14, color: ARROW_COLOR,
+          }}>◀</button>
+          <button onClick={handleRestart} style={{
+            width: 36, height: 36, borderRadius: '50%', background: theme.buttonBg,
+            border: 'none', cursor: 'pointer',
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            fontSize: 16, color: ARROW_COLOR,
+          }}>↻</button>
         </div>
+        {/* Center: Hearts */}
         <HeartsHUD hearts={hearts} maxHearts={MAX_HEARTS} regenTimeLeft={0} />
+        {/* Right: theme toggle */}
+        <div style={{ width: 78, display: 'flex', justifyContent: 'flex-end' }}>
+          <button onClick={toggleTheme} style={{
+            width: 36, height: 36, borderRadius: '50%', background: theme.buttonBg,
+            border: 'none', cursor: 'pointer',
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            fontSize: 16,
+          }}>{themeName === 'light' ? <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg> : <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#FFD700" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>}</button>
+        </div>
       </div>
 
       {/* Progress bar */}
@@ -962,13 +2660,13 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
         const pct = totalArrows > 0 ? (removed / totalArrows) * 100 : 0;
         return (
           <div style={{
-            width: '100%', height: 3, background: 'rgba(0,0,0,0.06)',
+            width: '100%', height: 3, background: theme.progressBg,
             position: 'relative', flexShrink: 0,
           }}>
             <div style={{
               height: '100%',
               width: `${pct}%`,
-              background: 'linear-gradient(90deg, #4A6CF7, #7B5EF7)',
+              background: theme.progressFill,
               borderRadius: '0 2px 2px 0',
               transition: 'width 0.5s cubic-bezier(0.4, 0, 0.2, 1)',
             }} />
@@ -987,12 +2685,32 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
           flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center',
           overflow: 'hidden', touchAction: zoom > 1 ? 'none' : 'pan-y',
           position: 'relative',
+          ...(winCelebration ? {
+            animation: 'boardZoomOut 3.5s ease-in-out forwards',
+          } : {}),
         }}
       >
+
+        {/* 50% progress badge */}
+        {halfwayBadge && (
+          <div style={{
+            position: 'absolute', top: 12, left: '50%', transform: 'translateX(-50%)',
+            zIndex: 15, pointerEvents: 'none',
+            animation: 'halfwayBadge 2s ease-out forwards',
+          }}>
+            <div style={{
+              padding: '6px 16px', borderRadius: 20,
+              background: 'linear-gradient(135deg, rgba(75,108,247,0.9), rgba(123,94,247,0.9))',
+              color: '#fff', fontFamily: 'var(--font-display)', fontSize: 11, fontWeight: 800,
+              letterSpacing: 1, whiteSpace: 'nowrap',
+              boxShadow: '0 4px 16px rgba(75,108,247,0.4)',
+            }}>50% COMPLETE</div>
+          </div>
+        )}
         <div style={{
           transform: `scale(${zoom}) translate(${panOffset.x / zoom}px, ${panOffset.y / zoom}px)`,
           transformOrigin: 'center center',
-          transition: pinchRef.current?.active ? 'none' : 'transform 0.1s ease-out',
+          transition: pinchRef.current?.active ? 'none' : 'transform 0.6s cubic-bezier(0.4, 0, 0.2, 1)',
           willChange: 'transform',
         }}>
           <svg
@@ -1000,40 +2718,113 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
             height={svgH + margin * 2}
             viewBox={`${-margin} ${-margin} ${svgW + margin * 2} ${svgH + margin * 2}`}
             style={{ overflow: 'visible' }}
+            onClick={handleBoardTap}
           >
-            {/* Grid dots — only at positions occupied by arrows */}
+            {/* Ripple animation defs */}
+            <defs>
+              <radialGradient id="ripple-grad">
+                <stop offset="0%" stopColor={ARROW_COLOR} stopOpacity="0.4" />
+                <stop offset="30%" stopColor={ARROW_COLOR} stopOpacity="0.25" />
+                <stop offset="100%" stopColor={ARROW_COLOR} stopOpacity="0" />
+              </radialGradient>
+            </defs>
+            {/* Grid dots — hidden under arrows, appear instantly on removal */}
             {[...occupiedDots].map(key => {
+              if (currentArrowCells.has(key)) return null;
               const [x, y] = key.split(',').map(Number);
               return (
                 <circle key={`dot-${x}-${y}`} cx={x * cs} cy={y * cs}
                   r={Math.max(2.5, cs * 0.045)}
-                  fill="rgba(0,0,0,0.18)" />
+                  fill={theme.dotColor} />
               );
             })}
-            {/* Arrows (rendered ON TOP of dots) */}
+            {/* Arrows */}
             {arrows.map(arrow => renderArrow(arrow))}
+            {/* Arrow path guide lines — rendered ON TOP of arrows */}
+            {showGrid && arrows.map(arrow => {
+              const tip = arrow.points[arrow.points.length - 1];
+              const prev = arrow.points[arrow.points.length - 2];
+              const dx = Math.sign(tip[0] - prev[0]);
+              const dy = Math.sign(tip[1] - prev[1]);
+              // Escape line from tip to edge
+              let ex = tip[0], ey = tip[1];
+              if (dx > 0) ex = currentLevel.gridW - 1;
+              else if (dx < 0) ex = 0;
+              if (dy > 0) ey = currentLevel.gridH - 1;
+              else if (dy < 0) ey = 0;
+              return (
+                <g key={`guide-${arrow.id}`}>
+                  {/* Escape direction line */}
+                  <line
+                    x1={tip[0] * cs} y1={tip[1] * cs}
+                    x2={ex * cs} y2={ey * cs}
+                    stroke="#7B5EF7" strokeWidth={1.5}
+                    strokeOpacity={0.35} strokeDasharray="4 3"
+                    strokeLinecap="round" />
+                  {/* Arrow path outline */}
+                  <polyline
+                    points={arrow.points.map(([x, y]) => `${x * cs},${y * cs}`).join(' ')}
+                    fill="none" stroke="#7B5EF7" strokeWidth={1.5}
+                    strokeOpacity={0.2} strokeLinejoin="round" strokeLinecap="round" />
+                </g>
+              );
+            })}
+            {/* Soft touch ripples */}
+            {ripples.map(r => (
+              <circle key={r.id} cx={r.x} cy={r.y} r={cs * 0.8}
+                fill="url(#ripple-grad)" style={{
+                  animation: 'svgRipple 0.6s ease-out forwards',
+                  transformOrigin: `${r.x}px ${r.y}px`,
+                  pointerEvents: 'none',
+                }} />
+            ))}
           </svg>
         </div>
       </div>
 
-      {/* Clue ticker — slides in from left after 4s idle */}
+      {/* Win celebration overlay — text only */}
+      {winCelebration && winText && (
+        <div style={{
+          position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center',
+          zIndex: 30, pointerEvents: 'none',
+        }}>
+          <div style={{
+            fontFamily: 'var(--font-display)', fontSize: 32, fontWeight: 900,
+            color: ARROW_COLOR, letterSpacing: 3,
+            textShadow: theme.winTextShadow,
+            animation: 'winTextFloat 3.5s ease-out forwards',
+          }}>{winText}</div>
+        </div>
+      )}
+
+
+
+      {/* Fade-to-white overlay for smooth transition to main screen */}
+      <div style={{
+        position: 'absolute', inset: 0, zIndex: 40,
+        background: BG_COLOR,
+        opacity: winFadeOut ? 1 : 0,
+        transition: 'opacity 1s ease-in',
+        pointerEvents: 'none',
+      }} />
+
+      {/* Clue ticker — slides in from top-right after 4s idle */}
       {showClueTicker && !levelComplete && arrows.length > 0 && (
         <button
           onClick={(e) => { e.stopPropagation(); handleClueTap(); }}
           style={{
-            position: 'absolute', left: 0, top: '50%',
-            transform: 'translateY(-50%)',
+            position: 'absolute', right: 0, top: 8,
             zIndex: 50,
             display: 'flex', alignItems: 'center', gap: 5,
-            padding: '8px 14px 8px 10px',
+            padding: '8px 10px 8px 14px',
             background: 'rgba(74, 108, 247, 0.95)',
             color: '#fff',
             border: 'none',
-            borderRadius: '0 20px 20px 0',
+            borderRadius: '20px 0 0 20px',
             fontFamily: 'var(--font-display)',
             fontSize: 12, fontWeight: 700,
             cursor: 'pointer',
-            boxShadow: '2px 2px 12px rgba(74,108,247,0.3)',
+            boxShadow: '-2px 2px 12px rgba(74,108,247,0.3)',
             animation: 'clueSlideIn 0.4s cubic-bezier(0.34, 1.56, 0.64, 1)',
             letterSpacing: 0.5,
           }}
@@ -1043,88 +2834,145 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
         </button>
       )}
 
-      {/* Zoom slider */}
-      <div style={{
-        display: 'flex', alignItems: 'center', gap: 10, padding: '4px 20px 2px',
-        background: 'rgba(255,255,255,0.5)',
-      }}>
-        <span style={{ fontSize: 12, color: '#999', fontFamily: 'var(--font-display)', minWidth: 16 }}>🔍</span>
-        <input
-          type="range"
-          min={MIN_ZOOM * 100}
-          max={MAX_ZOOM * 100}
-          value={Math.round(zoom * 100)}
-          onChange={(e) => setZoom(Number(e.target.value) / 100)}
-          style={{
-            flex: 1, height: 4, appearance: 'none', WebkitAppearance: 'none',
-            background: `linear-gradient(to right, ${ARROW_COLOR} 0%, ${ARROW_COLOR} ${((zoom - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM)) * 100}%, rgba(0,0,0,0.1) ${((zoom - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM)) * 100}%, rgba(0,0,0,0.1) 100%)`,
-            borderRadius: 4, outline: 'none', cursor: 'pointer',
-          }}
-        />
-        <span style={{
-          fontSize: 10, color: '#999', fontFamily: 'var(--font-display)',
-          minWidth: 30, textAlign: 'right',
-        }}>{Math.round(zoom * 100)}%</span>
-        {zoom !== 1 && (
-          <button
-            onClick={() => { setZoom(1); setPanOffset({ x: 0, y: 0 }); }}
-            style={{
-              fontSize: 10, padding: '2px 8px', borderRadius: 6,
-              background: 'rgba(0,0,0,0.06)', border: '1px solid rgba(0,0,0,0.08)',
-              color: '#666', cursor: 'pointer', fontFamily: 'var(--font-display)', fontWeight: 700,
-            }}
-          >RESET</button>
-        )}
-      </div>
+      {/* Floating grid toggle — bottom right */}
+      <button onClick={() => setShowGrid(g => !g)} style={{
+        position: 'absolute', bottom: 16, right: 16,
+        width: 42, height: 42, borderRadius: '50%',
+        background: showGrid ? 'rgba(74, 108, 247, 0.12)' : theme.buttonBg,
+        border: 'none', cursor: 'pointer',
+        display: 'flex', alignItems: 'center', justifyContent: 'center',
+        color: showGrid ? '#4A6CF7' : ARROW_COLOR,
+        fontSize: 18, fontWeight: 800, zIndex: 5,
+      }}>#</button>
 
-      {/* Controls */}
-      <div style={{
-        display: 'flex', justifyContent: 'center', alignItems: 'center',
-        gap: 12, padding: '10px 14px', borderTop: '1px solid rgba(0,0,0,0.06)',
-        background: 'rgba(255,255,255,0.5)',
-      }}>
-        <button onClick={handleUndo} disabled={!undoState || undoUsed || !!flyingId} style={{
-          width: 42, height: 42, borderRadius: 12,
-          background: 'rgba(0,0,0,0.04)', border: '1px solid rgba(0,0,0,0.06)',
-          color: undoState && !undoUsed ? ARROW_COLOR : 'rgba(0,0,0,0.12)',
-          fontSize: 17, cursor: undoState && !undoUsed ? 'pointer' : 'not-allowed',
-          display: 'flex', alignItems: 'center', justifyContent: 'center',
-        }}>↩</button>
+      {/* Auto-solve button — test mode only */}
+      {testMode && (() => {
+        return (
+          <button onClick={() => {
+            if (autoSolveRef.current) {
+              // Already running — cycle speed: 1→2→3→stop
+              const nextSpeed = solveSpeedRef.current >= 3 ? 0 : solveSpeedRef.current + 1;
+              if (nextSpeed === 0) {
+                // Stop
+                if (autoSolveRef.current) cancelAnimationFrame(autoSolveRef.current);
+                autoSolveRef.current = null;
+                setAutoSolving(false);
+                setSolveSpeed(1);
+                solveSpeedRef.current = 1;
+              } else {
+                setSolveSpeed(nextSpeed);
+                solveSpeedRef.current = nextSpeed;
+              }
+              return;
+            }
+            // Start solving at 1x
+            setSolveSpeed(1);
+            solveSpeedRef.current = 1;
+            setAutoSolving(true);
 
-        <button onClick={handleRestart} style={{
-          width: 42, height: 42, borderRadius: 12,
-          background: 'rgba(0,0,0,0.04)', border: '1px solid rgba(0,0,0,0.06)',
-          color: ARROW_COLOR, fontSize: 17, cursor: 'pointer',
-          display: 'flex', alignItems: 'center', justifyContent: 'center',
-        }}>↻</button>
+            // The solver uses RAF polling to wait for animations to finish
+            let lastTapTime = 0;
+            const minDelays = { 1: 1400, 2: 700, 3: 350 };
 
-        <button onClick={handleHint} disabled={progress.hints <= 0 || !!flyingId} style={{
-          width: 42, height: 42, borderRadius: 12,
-          background: progress.hints > 0 ? 'rgba(255,215,0,0.08)' : 'rgba(0,0,0,0.04)',
-          border: progress.hints > 0 ? '1px solid rgba(255,215,0,0.2)' : '1px solid rgba(0,0,0,0.06)',
-          color: progress.hints > 0 ? '#B8860B' : 'rgba(0,0,0,0.12)',
-          fontSize: 15, cursor: progress.hints > 0 ? 'pointer' : 'not-allowed',
-          display: 'flex', alignItems: 'center', justifyContent: 'center', position: 'relative',
-        }}>
-          💡
-          <span style={{
-            position: 'absolute', top: -4, right: -4,
-            background: progress.hints > 0 ? '#FFB800' : '#ccc',
-            color: '#fff', fontSize: 8, fontWeight: 800,
-            width: 15, height: 15, borderRadius: 8,
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-          }}>{progress.hints}</span>
-        </button>
+            const solverLoop = (now) => {
+              // Check if stopped
+              if (!autoSolveRef.current) return;
 
-        <div style={{ fontFamily: 'var(--font-display)', fontSize: 10, color: '#999', textAlign: 'center', marginLeft: 4 }}>
-          <div style={{ fontSize: 15, fontWeight: 800, color: ARROW_COLOR }}>{moveCount}</div>
-          moves
-        </div>
-        <div style={{ fontFamily: 'var(--font-display)', fontSize: 10, color: '#999', textAlign: 'center' }}>
-          <div style={{ fontSize: 15, fontWeight: 800, color: ARROW_COLOR }}>{arrows.length}</div>
-          left
-        </div>
-      </div>
+              const currentArrows = arrowsRef.current;
+              // No arrows left — done
+              if (!currentArrows || currentArrows.length === 0) {
+                autoSolveRef.current = null;
+                setAutoSolving(false);
+                setSolveSpeed(1);
+                solveSpeedRef.current = 1;
+                return;
+              }
+
+              // Wait until no arrow is flying or in blocked animation
+              if (flyingIdRef.current !== null || blockedFlyIdRef.current !== null) {
+                autoSolveRef.current = requestAnimationFrame(solverLoop);
+                return;
+              }
+
+              // Enforce minimum delay between taps based on speed
+              const minDelay = minDelays[solveSpeedRef.current] || 1400;
+              if (now - lastTapTime < minDelay) {
+                autoSolveRef.current = requestAnimationFrame(solverLoop);
+                return;
+              }
+
+              // Find first escapable arrow
+              const ids = escapableIdsRef.current;
+              const first = currentArrows.find(a => ids.has(a.id));
+              if (first && handleArrowTapRef.current) {
+                handleArrowTapRef.current(first.id);
+                lastTapTime = now;
+                autoSolveRef.current = requestAnimationFrame(solverLoop);
+              } else {
+                // No escapable arrow — might be stuck or state updating
+                // Wait a bit longer and try again (up to 2 seconds)
+                const retryStart = now;
+                const retryLoop = (now2) => {
+                  if (!autoSolveRef.current) return;
+                  if (now2 - retryStart > 2000) {
+                    // Truly stuck — stop
+                    autoSolveRef.current = null;
+                    setAutoSolving(false);
+                    setSolveSpeed(1);
+                    solveSpeedRef.current = 1;
+                    return;
+                  }
+                  const retryArrows = arrowsRef.current;
+                  if (!retryArrows || retryArrows.length === 0) {
+                    autoSolveRef.current = null;
+                    setAutoSolving(false);
+                    setSolveSpeed(1);
+                    solveSpeedRef.current = 1;
+                    return;
+                  }
+                  if (flyingIdRef.current !== null || blockedFlyIdRef.current !== null) {
+                    autoSolveRef.current = requestAnimationFrame(retryLoop);
+                    return;
+                  }
+                  const retryIds = escapableIdsRef.current;
+                  const retryFirst = retryArrows.find(a => retryIds.has(a.id));
+                  if (retryFirst && handleArrowTapRef.current) {
+                    handleArrowTapRef.current(retryFirst.id);
+                    lastTapTime = now2;
+                    autoSolveRef.current = requestAnimationFrame(solverLoop);
+                  } else {
+                    autoSolveRef.current = requestAnimationFrame(retryLoop);
+                  }
+                };
+                autoSolveRef.current = requestAnimationFrame(retryLoop);
+              }
+            };
+            // Start with a small initial delay
+            setTimeout(() => {
+              autoSolveRef.current = requestAnimationFrame(solverLoop);
+            }, 200);
+          }} style={{
+            position: 'absolute', bottom: 16, right: 70,
+            minWidth: 42, height: 42, borderRadius: 21,
+            padding: autoSolving ? '0 12px' : '0',
+            background: autoSolving ? 'rgba(231, 76, 60, 0.2)' : 'rgba(231, 76, 60, 0.1)',
+            border: '2px solid #E74C3C', cursor: 'pointer',
+            display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4,
+            zIndex: 5,
+            transition: 'all 0.2s ease',
+          }}>
+            {autoSolving ? (
+              <span style={{ fontFamily: 'var(--font-display)', fontSize: 13, fontWeight: 900, color: '#E74C3C', letterSpacing: 0.5 }}>
+                {solveSpeed}x
+              </span>
+            ) : (
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#E74C3C" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                <polygon points="5 3 19 12 5 21 5 3"/>
+              </svg>
+            )}
+          </button>
+        );
+      })()}
 
       <style jsx>{`
         @keyframes arrowShake {
@@ -1142,13 +2990,76 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
           to { opacity: 1; transform: translateY(0); }
         }
         @keyframes clueSlideIn {
-          from { transform: translateX(-100%) translateY(-50%); opacity: 0; }
-          to { transform: translateX(0) translateY(-50%); opacity: 1; }
+          from { transform: translateX(100%); opacity: 0; }
+          to { transform: translateX(0); opacity: 1; }
         }
         @keyframes arrowPopIn {
           0% { transform: scale(0); }
           70% { transform: scale(1.2); }
           100% { transform: scale(1); }
+        }
+        @keyframes svgRipple {
+          0% { transform: scale(0.3); opacity: 1; }
+          100% { transform: scale(2.5); opacity: 0; }
+        }
+        @keyframes boardZoomOut {
+          0% { transform: scale(1); opacity: 1; filter: blur(0); }
+          50% { transform: scale(0.75); opacity: 0.4; filter: blur(2px); }
+          100% { transform: scale(0.5); opacity: 0; filter: blur(6px); }
+        }
+        @keyframes confettiFall {
+          0% { transform: translateY(0) rotate(0deg); opacity: 1; }
+          25% { opacity: 1; }
+          100% { transform: translateY(110vh) rotate(720deg); opacity: 0.3; }
+        }
+        @keyframes confettiFall3D {
+          0% { transform: translateY(0) rotateX(0deg) rotateY(0deg) rotateZ(0deg); opacity: 1; }
+          25% { opacity: 1; }
+          100% { transform: translateY(110vh) rotateX(var(--rx)) rotateY(var(--ry)) rotateZ(720deg); opacity: 0.3; }
+        }
+        @keyframes confettiBurst {
+          0% { transform: translate3d(0, 0, 0) rotateX(0deg) rotateY(0deg) rotateZ(0deg); opacity: 1; }
+          10% { opacity: 1; }
+          35% { transform: translate3d(var(--dx), var(--dy), 0) rotateX(calc(var(--rx) * 0.35)) rotateY(calc(var(--ry) * 0.35)) rotateZ(calc(var(--spin) * 0.35)); opacity: 0.9; }
+          100% { transform: translate3d(var(--dx), 100vh, 0) rotateX(var(--rx)) rotateY(var(--ry)) rotateZ(var(--spin)); opacity: 0.2; }
+        }
+        @keyframes winCardAppear {
+          0% { transform: scale(0.5) translateY(30px); opacity: 0; }
+          100% { transform: scale(1) translateY(0); opacity: 1; }
+        }
+        @keyframes winTextPulse {
+          0%, 100% { transform: scale(1); }
+          50% { transform: scale(1.05); }
+        }
+        @keyframes winTextFloat {
+          0% { transform: scale(0.5); opacity: 0; }
+          8% { transform: scale(1.15); opacity: 1; }
+          15% { transform: scale(1); }
+          85% { transform: scale(1); opacity: 1; }
+          100% { transform: scale(1.05) translateY(-15px); opacity: 0; }
+        }
+        @keyframes halfwayBadge {
+          0% { transform: translateX(-50%) translateY(-10px); opacity: 0; }
+          15% { transform: translateX(-50%) translateY(0); opacity: 1; }
+          70% { transform: translateX(-50%) translateY(0); opacity: 1; }
+          100% { transform: translateX(-50%) translateY(-10px); opacity: 0; }
+        }
+        @keyframes slideOutRight {
+          from { transform: translateX(0); opacity: 1; }
+          to { transform: translateX(80px); opacity: 0; }
+        }
+        @keyframes slideInFromLeft {
+          from { transform: translateX(-80px); opacity: 0; }
+          to { transform: translateX(0); opacity: 1; }
+        }
+        @keyframes fadeInScreen {
+          from { opacity: 0; }
+          to { opacity: 1; }
+        }
+        @keyframes smokePuff {
+          0% { transform: scale(0.5); opacity: 0.6; }
+          50% { transform: scale(1.5); opacity: 0.3; }
+          100% { transform: scale(2.5); opacity: 0; }
         }
         input[type='range']::-webkit-slider-thumb {
           -webkit-appearance: none;
