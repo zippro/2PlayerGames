@@ -41,7 +41,7 @@ function selfBad(points, gridW, gridH){
   const own=new Set(seq); const cross = seq.length!==own.size;
   const tip=points[points.length-1], prev=points[points.length-2]; const dx=Math.sign(tip[0]-prev[0]), dy=Math.sign(tip[1]-prev[1]);
   let cx=tip[0]+dx, cy=tip[1]+dy, block=false;
-  while(cx>=0&&cy>=0&&cx<gridW&&cy<gridH){ if(own.has(cx+','+cy)){block=true;break;} cx+=dx; cy+=dy; }
+  for(let d=0; d<4 && cx>=0&&cy>=0&&cx<gridW&&cy<gridH; d++){ if(own.has(cx+','+cy)){block=true;break;} cx+=dx; cy+=dy; }  // 4 = ESCAPE_DIST
   return cross||block;
 }
 function verify(level){

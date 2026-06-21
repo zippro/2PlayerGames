@@ -18,11 +18,13 @@ export function computeCells(pts, gridW) {
   const last = pts[pts.length-1]; cells.add(last[1]*gridW+last[0]);
   return cells;
 }
+// must match ESCAPE_DIST in lib/arrowLevels.js — only the next N cells ahead are checked
+export const ESCAPE_DIST = 4;
 export function computeEscRay(pts, gridW, gridH) {
   const tip = pts[pts.length-1], prev = pts[pts.length-2];
   const dx = Math.sign(tip[0]-prev[0]), dy = Math.sign(tip[1]-prev[1]);
   const ray = []; let cx = tip[0]+dx, cy = tip[1]+dy;
-  while (cx>=0 && cy>=0 && cx<gridW && cy<gridH) { ray.push(cy*gridW+cx); cx += dx; cy += dy; }
+  for (let d=0; d<ESCAPE_DIST && cx>=0 && cy>=0 && cx<gridW && cy<gridH; d++) { ray.push(cy*gridW+cx); cx += dx; cy += dy; }
   return ray;
 }
 

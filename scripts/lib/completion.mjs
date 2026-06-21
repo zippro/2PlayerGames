@@ -121,10 +121,11 @@ export function defragment(arrowsIn, onlyShort=true){
   return arrows;
 }
 
+const ESCAPE_DIST = 4;   // must match lib/arrowLevels.js
 const rayToEdge = (points, gridW, gridH) => {
   const tip=points[points.length-1], prev=points[points.length-2];
   const dx=Math.sign(tip[0]-prev[0]), dy=Math.sign(tip[1]-prev[1]); const ray=[];
-  let cx=tip[0]+dx, cy=tip[1]+dy; while(cx>=0&&cy>=0&&cx<gridW&&cy<gridH){ ray.push(K(cx,cy)); cx+=dx; cy+=dy; } return ray;
+  let cx=tip[0]+dx, cy=tip[1]+dy; for(let d=0; d<ESCAPE_DIST && cx>=0&&cy>=0&&cx<gridW&&cy<gridH; d++){ ray.push(K(cx,cy)); cx+=dx; cy+=dy; } return ray;
 };
 const distToEdge = (points,gridW,gridH)=> rayToEdge(points,gridW,gridH).length;
 // a path is simple if it never revisits a cell
