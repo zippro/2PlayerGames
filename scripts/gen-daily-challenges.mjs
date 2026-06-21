@@ -82,11 +82,11 @@ function dirIndex(dx, dy) {
 // the cells are big there is still a clear gap between wires even at ~68% fill (gap = cell − line ≈
 // 21−4.6 = 16px). The grids are sized so the board fills the screen edge-to-edge with long winders.
 const TIERS = {
-  E:  { label: 'Easy',      gridW: 30, gridH: 38, dens: 0.82 },
-  M:  { label: 'Medium',    gridW: 32, gridH: 40, dens: 0.82 },
-  H:  { label: 'Hard',      gridW: 34, gridH: 42, dens: 0.84 },
-  VH: { label: 'Very Hard', gridW: 36, gridH: 44, dens: 0.84 },
-  K:  { label: 'Kabus',     gridW: 38, gridH: 46, dens: 0.86 },
+  E:  { label: 'Easy',      gridW: 32, gridH: 40, dens: 0.93 },
+  M:  { label: 'Medium',    gridW: 34, gridH: 42, dens: 0.93 },
+  H:  { label: 'Hard',      gridW: 36, gridH: 44, dens: 0.94 },
+  VH: { label: 'Very Hard', gridW: 38, gridH: 46, dens: 0.94 },
+  K:  { label: 'Kabus',     gridW: 40, gridH: 48, dens: 0.95 },
 };
 
 // Hard-leaning fortnightly rhythm — most days are Hard / Very-Hard / Kabus,
