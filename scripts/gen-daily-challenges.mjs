@@ -72,17 +72,17 @@ function dirIndex(dx, dy) {
 // 63 arrows). At density 0.6 these pack ~315 (Easy, ≈5× L82) up to ~660 (Kabus, ≈10×) arrows.
 // dens = raw maze fill target; designSolvable then trims it ~15pts to a solvable board
 // (e.g. raw 0.82 → ~66% filled, matching original L80). Higher tiers pack a bit denser.
-// Sized to match the ORIGINAL big levels' own dimensions (L80 = 45×55 = 2475 cells) so the daily
-// boards have the originals' FINE, even circuit-board texture — small ~15-17px cells, thin lines,
-// many wires with clear lanes — and still fit the whole screen with no zoom/pan (L80 itself does).
-// A coarser/smaller grid (bigger cells, thicker lines) reads as "chunky / touching"; matching L80's
-// grid density is what makes it look exactly like an original.
+// BOLD + AIRY: bigger cells (≈20-24px → thick lines) AND lower density (wide empty lanes between
+// arrows). Two knobs moved together = "more grid gap + more thickness at once". The earlier
+// "chunky/touching" look came from packing big cells DENSELY (~67%); at ~52% the same big cells read
+// as bold wires with clear lanes. A bigger grid (44×54) gives fine THIN lines (too thin); these
+// moderate grids fit the screen whole while letting each wire be thick and well-separated.
 const TIERS = {
-  E:  { label: 'Easy',      gridW: 40, gridH: 50, dens: 0.80 },  // 2000 cells ≈ 3.6× L82
-  M:  { label: 'Medium',    gridW: 42, gridH: 52, dens: 0.82 },  // 2184 ≈ 4×  (≈ L80)
-  H:  { label: 'Hard',      gridW: 44, gridH: 54, dens: 0.84 },  // 2376 ≈ 4.3×
-  VH: { label: 'Very Hard', gridW: 46, gridH: 56, dens: 0.86 },  // 2576 ≈ 4.7×
-  K:  { label: 'Kabus',     gridW: 48, gridH: 58, dens: 0.88 },  // 2784 ≈ 5×
+  E:  { label: 'Easy',      gridW: 30, gridH: 36, dens: 0.62 },  // ~1080 cells, big cells
+  M:  { label: 'Medium',    gridW: 32, gridH: 38, dens: 0.64 },
+  H:  { label: 'Hard',      gridW: 34, gridH: 40, dens: 0.66 },
+  VH: { label: 'Very Hard', gridW: 36, gridH: 42, dens: 0.68 },
+  K:  { label: 'Kabus',     gridW: 38, gridH: 44, dens: 0.70 },
 };
 
 // Hard-leaning fortnightly rhythm — most days are Hard / Very-Hard / Kabus,

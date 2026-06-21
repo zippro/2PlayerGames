@@ -1141,7 +1141,7 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
     // CSS-scaled by `zoom`, so the floor is small + divided by zoom → it only binds when cells
     // get truly tiny; otherwise the proportional term (cs*0.18) wins → always ~18%, never fat.
     const zf = Math.max(1, zoom);
-    const strokeW = Math.max(1.7 / zf, cs * 0.21);
+    const strokeW = Math.max(1.7 / zf, cs * 0.22);
     const cornerR = cs * 0.22;
     const isBlockedRed = blockedRedIds.has(arrow.id);
     const ARROW_FLYING_COLOR = '#FFD700'; // golden yellow when escaping
