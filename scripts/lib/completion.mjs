@@ -110,7 +110,7 @@ export function defragment(arrowsIn, onlyShort=true){
           const aPath = atStart ? [...A.points].reverse() : A.points.map(p=>[...p]);  // ends at eA
           const bPath = nb.s ? B.points.map(p=>[...p]) : [...B.points].reverse();      // starts at nb endpoint
           const merged = simplifyPts([...aPath, ...bPath]);
-          // disjoint guaranteed (no shared cells), and no new cells added
+          if (!isSimple(merged)) continue;                  // never create a self-crossing arrow
           arrows[i] = { id:A.id, points:merged }; arrows.splice(nb.i,1); did=true; break;
         }
         if (did) break;
@@ -127,13 +127,32 @@ const rayToEdge = (points, gridW, gridH) => {
   let cx=tip[0]+dx, cy=tip[1]+dy; while(cx>=0&&cy>=0&&cx<gridW&&cy<gridH){ ray.push(K(cx,cy)); cx+=dx; cy+=dy; } return ray;
 };
 const distToEdge = (points,gridW,gridH)=> rayToEdge(points,gridW,gridH).length;
+// a path is simple if it never revisits a cell
+function isSimple(points){ const seen=new Set(); for(let i=0;i<points.length-1;i++){ let[x1,y1]=points[i]; const[x2,y2]=points[i+1]; const dx=Math.sign(x2-x1),dy=Math.sign(y2-y1);
+  while(x1!==x2||y1!==y2){ if(seen.has(K(x1,y1)))return false; seen.add(K(x1,y1)); x1+=dx;y1+=dy; } }
+  const l=points[points.length-1]; if(seen.has(K(l[0],l[1])))return false; return true; }
+// split a self-crossing path into simple pieces at the first revisited cell
+function splitSimple(points){
+  const cells=[]; for(let i=0;i<points.length-1;i++){ let[x1,y1]=points[i]; const[x2,y2]=points[i+1]; const dx=Math.sign(x2-x1),dy=Math.sign(y2-y1);
+    while(x1!==x2||y1!==y2){ cells.push([x1,y1]); x1+=dx;y1+=dy; } } cells.push([...points[points.length-1]]);
+  const pieces=[]; let start=0; const seen=new Set();
+  for(let i=0;i<cells.length;i++){ const k=K(cells[i][0],cells[i][1]);
+    if(seen.has(k)){ if(i-start>=2)pieces.push(cells.slice(start,i)); start=i; seen.clear(); seen.add(k); }
+    else seen.add(k); }
+  if(cells.length-start>=2)pieces.push(cells.slice(start));
+  return pieces.map(simplifyPts);
+}
 
 // CONSTRUCTIVE reverse-peel: greedily pick a remaining arrow + orientation whose tip-ray to
 // the edge is clear of the OTHER remaining arrows, "peel" it (record orientation, remove its
 // cells). The peel order reversed is a valid full-corridor solution → solvable BY CONSTRUCTION.
 // On deadlock, drop the longest blocker (rare; only when geometry truly can't peel). O(N²·ray).
 export function designSolvable(arrowsIn, gridW, gridH, opts={}){
-  let arrows = mergeCollinear(arrowsIn, opts.gapDark).map(a=>({ id:a.id, points:a.points.map(p=>[...p]) }));
+  let merged = mergeCollinear(arrowsIn, opts.gapDark);
+  // split any self-crossing path into simple pieces (an arrow can't occupy a cell twice)
+  let arrows = [];
+  for (const a of merged){ if(isSimple(a.points)) arrows.push({id:a.id, points:a.points.map(p=>[...p])});
+    else for(const piece of splitSimple(a.points)) if(piece.length>=2) arrows.push({id:a.id, points:piece}); }
   const edits = [];
   removeOverlaps(arrows, edits);
   let remaining = arrows.map(a=>({ id:a.id, points:a.points, cells:cellsOf(a.points) }));
@@ -141,37 +160,41 @@ export function designSolvable(arrowsIn, gridW, gridH, opts={}){
   const occ = new Map(); for (const a of remaining) for (const c of a.cells) occ.set(c, a);  // cell -> owner
   const rmArrow = (a)=>{ for(const c of a.cells) if(occ.get(c)===a) occ.delete(c); };
   const recell = (a)=>{ a.cells = cellsOf(a.points); };
+  // a ray is clear iff no cell is occupied by ANOTHER arrow AND no cell is the arrow's OWN body
+  // (own-body in the ray = the arrow would "pass inside itself" — forbidden)
+  const rayClear = (a, pts)=>{ const ray=rayToEdge(pts,gridW,gridH);
+    for(const c of ray){ if(a.cells.has(c)) return false; const o=occ.get(c); if(o && o!==a) return false; } return true; };
 
   const tryPeel = ()=>{ for(let i=0;i<remaining.length;i++){ const a=remaining[i];
-    for(const pts of [a.points,[...a.points].reverse()]){ const ray=rayToEdge(pts,gridW,gridH);
-      let clear=true; for(const c of ray){ if(occ.has(c) && occ.get(c)!==a){clear=false;break;} } if(clear) return {i,pts}; } } return null; };
+    for(const pts of [a.points,[...a.points].reverse()]){ if(rayClear(a,pts)) return {i,pts}; } } return null; };
 
-  while (remaining.length){
+  let guard = (arrowsIn.length+10)*4;
+  while (remaining.length && guard-->0){
     const peel = tryPeel();
     if (peel){ const a=remaining[peel.i]; oriented.set(a.id,peel.pts); rmArrow(a); remaining.splice(peel.i,1); continue; }
-    // deadlock: pick the arrow nearest escaping (fewest blockers in its best ray), then SHORTEN a
-    // blocker whose endpoint sits in that ray to open the corridor. Drop only if nothing helps.
+    // deadlock: rank by (#other-blockers, self-blocked?). Fix the easiest: shorten the offending
+    // blocker, or — if an arrow's BOTH ends point into its own body — shorten that arrow itself.
     let best=null;
     for(const a of remaining){ for(const pts of [a.points,[...a.points].reverse()]){ const ray=rayToEdge(pts,gridW,gridH);
-      const blockers=[]; for(const c of ray){ const o=occ.get(c); if(o&&o!==a)blockers.push(c); }
-      if(!best || blockers.length<best.blockers.length){ best={a,pts,blockers}; } } }
+      const others=[]; let self=false; for(const c of ray){ if(a.cells.has(c))self=true; const o=occ.get(c); if(o&&o!==a)others.push(c); }
+      const score=others.length+(self?100:0);
+      if(!best || score<best.score){ best={a,pts,others,self,score}; } } }
     let acted=false;
-    if (best && best.blockers.length){
-      const c = best.blockers[0]; const B = occ.get(c);
-      // if c is B's tail or tip endpoint, trim it off B (frees the corridor cell)
+    const reshape = (B, atStart)=>{ const np = atStart ? shortenTail(B.points) : shortenTail([...B.points].reverse());
+      const fixed = atStart ? np : (np? [...np].reverse() : null);
+      if(fixed){ for(const cc of B.cells) if(occ.get(cc)===B) occ.delete(cc); B.points=fixed; recell(B); for(const cc of B.cells) occ.set(cc,B); return true; } return false; };
+    if (best && best.others.length){            // open the corridor: trim a blocker whose endpoint sits in the ray
+      const c = best.others[0]; const B = occ.get(c);
       for (const atStart of [true,false]){ const e = atStart? B.points[0] : B.points[B.points.length-1];
-        if (K(e[0],e[1])===c && lenOf(B.points)>=1){
-          const np = atStart ? shortenTail(B.points) : shortenTail([...B.points].reverse());
-          const fixed = atStart ? np : (np? [...np].reverse() : null);
-          if (fixed){ for(const cc of B.cells) if(occ.get(cc)===B) occ.delete(cc); B.points=fixed; recell(B); for(const cc of B.cells) occ.set(cc,B); edits.push({op:'shorten',id:B.id}); acted=true; break; }
-        }
-      }
+        if (K(e[0],e[1])===c && lenOf(B.points)>=1 && reshape(B,atStart)){ edits.push({op:'shorten',id:B.id}); acted=true; break; } }
+    } else if (best && best.self){               // self-enclosing arrow: shorten it until it points out
+      const B=best.a; if(lenOf(B.points)>=2 && (reshape(B,true)||reshape(B,false))){ edits.push({op:'unloop',id:B.id}); acted=true; }
     }
-    if (!acted){ // last resort: drop the shortest remaining arrow (loses the least)
-      let di=0; for(let i=1;i<remaining.length;i++) if(remaining[i].cells.size<remaining[di].cells.size) di=i;
-      const a=remaining[di]; edits.push({op:'drop',id:a.id}); rmArrow(a); remaining.splice(di,1);
-    }
+    if (!acted){ let di=0; for(let i=1;i<remaining.length;i++) if(remaining[i].cells.size<remaining[di].cells.size) di=i;
+      const a=remaining[di]; edits.push({op:'drop',id:a.id}); rmArrow(a); remaining.splice(di,1); }
   }
+  // any leftover (guard hit) → drop, keeps the guarantee
+  for(const a of remaining) edits.push({op:'drop',id:a.id});
   const outArrows = [...oriented.entries()].map(([id,points])=>({id,points}));
   outArrows.forEach((a,i)=>a.id='a'+String(i+1).padStart(2,'0'));
   return { arrows: outArrows, edits, solved:true, removed: outArrows.length, total: arrowsIn.length };

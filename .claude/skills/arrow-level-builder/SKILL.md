@@ -8,7 +8,12 @@ description: Build Arrow Escape / Arrow Puzzle game levels from reference screen
 Convert a low-res reference screenshot of an Arrow Escape puzzle into a complete, **guaranteed-solvable, overlap-free** level for `lib/arrowLevels.js`. The references are ~10px/cell so arrowhead directions and some faint lines are unreadable — so the builder traces the maze lines faithfully and **designs** the unreadable parts (head directions, deadlock fixes) to produce a polished, playable level. Fast (~0.5–2s/level) and self-verifying.
 
 ## The game rule (critical — the builder targets this)
-An arrow escapes only if the **entire ray from its tip to the board edge** (in its last-segment direction) is clear of other arrows' cells — `canArrowEscape` in `lib/arrowLevels.js`. This is the authentic Rush-Hour-style mechanic. A level is "solvable" iff repeatedly removing any escapable arrow empties the board (removal only frees space, so order doesn't affect solvability). Arrows must also be **cell-disjoint** (no two share a cell) — the validator forbids overlaps.
+An arrow escapes only if the **entire ray from its tip to the board edge** (in its last-segment direction) is clear of other arrows' cells — `canArrowEscape` in `lib/arrowLevels.js`. This is the authentic Rush-Hour-style mechanic. A level is "solvable" iff repeatedly removing any escapable arrow empties the board (removal only frees space, so order doesn't affect solvability).
+
+**Every arrow must satisfy ALL of these (the builder enforces and `build-all.mjs` refuses to write otherwise):**
+1. **No overlap** — no two arrows share a cell (cell-disjoint).
+2. **No self-crossing** — an arrow's path never revisits a cell (it's a simple path).
+3. **No self-blocking** — the head's escape ray must NOT run into the arrow's OWN body. ⚠️ Easy to miss: `canArrowEscape` *ignores self-cells*, so a self-blocking arrow looks "solvable" to the solver but visually **passes inside itself** and is invalid. The design solver only orients/peels an arrow when its head-ray is clear of both other arrows AND its own cells; self-enclosing shapes get shortened ("unloop") until the head points out.
 
 ## How it works (pipeline)
 `scripts/lib/build-level.mjs` → `buildLevel(refPng, id, gridW?, gridH?)`:
