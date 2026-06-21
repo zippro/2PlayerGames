@@ -27,7 +27,9 @@ export function computeEscRay(pts, gridW, gridH) {
 }
 
 // One greedy peel for a given orientation bit-vector. Optionally instrument metrics.
-function greedyPeel(N, cellSets, raySets, orient, rng, metrics) {
+// selfBlk[i][o]=1 means orientation o of arrow i points into its OWN body → never escapable
+// (forbidden, so the solver reorients away from it).
+function greedyPeel(N, cellSets, raySets, orient, rng, metrics, selfBlk) {
   const cellToArrows = new Map();
   for (let i=0;i<N;i++) for (const c of cellSets[i][orient[i]]) { let s=cellToArrows.get(c); if(!s){s=new Set();cellToArrows.set(c,s);} s.add(i); }
   const alive = new Uint8Array(N).fill(1);
@@ -39,6 +41,7 @@ function greedyPeel(N, cellSets, raySets, orient, rng, metrics) {
     if (rng) for (let i=idxs.length-1;i>0;i--){ const j=Math.floor(rng()*(i+1)); [idxs[i],idxs[j]]=[idxs[j],idxs[i]]; }
     for (const i of idxs) {
       if (!alive[i]) continue;
+      if (selfBlk && selfBlk[i][orient[i]]) continue;   // self-blocking orientation never escapes
       const ray = raySets[i][orient[i]]; let blocked = false;
       for (const cell of ray) { const occ = cellToArrows.get(cell); if (occ) { for (const j of occ) if (j!==i && alive[j]) { blocked=true; break; } } if (blocked) break; }
       if (!blocked) escapable.push(i);
@@ -55,7 +58,7 @@ function greedyPeel(N, cellSets, raySets, orient, rng, metrics) {
 }
 
 export function solveOrientations(arrows, gridW, gridH, opts = {}) {
-  const { timeoutMs = 1500, greedyStarts = 200, seed = 12345 } = opts;
+  const { timeoutMs = 1500, greedyStarts = 200, seed = 12345, noSelfBlock = false } = opts;
   const N = arrows.length;
   if (N === 0) return { orient: new Uint8Array(0), solved: true, removed: 0, order: [], stuck: [], ms: 0 };
   const rng = mulberry32(seed);
@@ -63,18 +66,23 @@ export function solveOrientations(arrows, gridW, gridH, opts = {}) {
   for (let i=0;i<N;i++) { const fp=arrows[i].points, rp=[...fp].reverse();
     cellSets.push([computeCells(fp,gridW), computeCells(rp,gridW)]);
     raySets.push([computeEscRay(fp,gridW,gridH), computeEscRay(rp,gridW,gridH)]); }
+  // self-block flags: does this orientation's escape ray pass through its OWN cells?
+  let selfBlk = null;
+  if (noSelfBlock) { selfBlk = []; for (let i=0;i<N;i++){ const row=[0,0];
+    for (let o=0;o<2;o++){ const own=cellSets[i][o]; for(const c of raySets[i][o]){ if(own.has(c)){ row[o]=1; break; } } } selfBlk.push(row); } }
+  // seed orientation away from self-blocking ends where one side is clean
+  const seedO = new Uint8Array(N);
+  if (selfBlk) for(let i=0;i<N;i++){ if(selfBlk[i][0] && !selfBlk[i][1]) seedO[i]=1; }
   const t0 = Date.now();
   let best = new Uint8Array(N), bestScore = -1, bestOrder = [];
-  // greedy: all-forward first (deterministic), then random starts
-  { const o=new Uint8Array(N); const r=greedyPeel(N,cellSets,raySets,o,null); if(r.removed>bestScore){bestScore=r.removed;best=new Uint8Array(o);bestOrder=r.order;} }
-  for (let t=0; t<greedyStarts && bestScore<N; t++) { const o=new Uint8Array(N); for(let i=0;i<N;i++)o[i]=rng()<0.5?0:1; const r=greedyPeel(N,cellSets,raySets,o,rng); if(r.removed>bestScore){bestScore=r.removed;best=new Uint8Array(o);bestOrder=r.order;} }
-  // SA if not solved
+  { const o=new Uint8Array(seedO); const r=greedyPeel(N,cellSets,raySets,o,null,null,selfBlk); if(r.removed>bestScore){bestScore=r.removed;best=new Uint8Array(o);bestOrder=r.order;} }
+  for (let t=0; t<greedyStarts && bestScore<N; t++) { const o=new Uint8Array(N); for(let i=0;i<N;i++)o[i]=(selfBlk&&selfBlk[i][0]&&!selfBlk[i][1])?1:(selfBlk&&selfBlk[i][1]&&!selfBlk[i][0])?0:(rng()<0.5?0:1); const r=greedyPeel(N,cellSets,raySets,o,rng,null,selfBlk); if(r.removed>bestScore){bestScore=r.removed;best=new Uint8Array(o);bestOrder=r.order;} }
   let cur=new Uint8Array(best), curScore=bestScore;
   while (Date.now()-t0 < timeoutMs && bestScore < N) {
     const elapsed=(Date.now()-t0)/timeoutMs; const temp=Math.max(0.05, 8.0*(1-elapsed));
     const cand=new Uint8Array(cur); const flips=1+Math.floor(rng()*3);
     for(let f=0;f<flips;f++){ const ri=Math.floor(rng()*N); cand[ri]=1-cand[ri]; }
-    let score=0,order=[]; for(let t2=0;t2<5;t2++){ const r=greedyPeel(N,cellSets,raySets,cand,rng); if(r.removed>score){score=r.removed;order=r.order;} }
+    let score=0,order=[]; for(let t2=0;t2<5;t2++){ const r=greedyPeel(N,cellSets,raySets,cand,rng,null,selfBlk); if(r.removed>score){score=r.removed;order=r.order;} }
     if(score>=N){best=cand;bestScore=N;bestOrder=order;break;}
     const d=score-curScore; if(d>0||rng()<Math.exp(d/temp)){cur=cand;curScore=score; if(score>bestScore){best=new Uint8Array(cand);bestScore=score;bestOrder=order;}}
   }

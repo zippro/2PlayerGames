@@ -155,6 +155,23 @@ export function designSolvable(arrowsIn, gridW, gridH, opts={}){
     else for(const piece of splitSimple(a.points)) if(piece.length>=2) arrows.push({id:a.id, points:piece}); }
   const edits = [];
   removeOverlaps(arrows, edits);
+
+  // self-block test for an oriented path: does the head-ray hit its own body?
+  const headIntoSelf = (pts)=>{ const own=cellsOf(pts); const ray=rayToEdge(pts, gridW, gridH); for(const c of ray) if(own.has(c)) return true; return false; };
+  // reshape true spirals (self-block in BOTH orientations) by shortening until one end is clean
+  for (const a of arrows){ let g=0;
+    while (g++<30 && lenOf(a.points)>=2 && headIntoSelf(a.points) && headIntoSelf([...a.points].reverse())){
+      const np=shortenTail(a.points); if(!np)break; a.points=np; }
+  }
+  // PREFER REORIENTATION: search for a fully-solvable, self-clean orientation that keeps every
+  // arrow (no removal). Only if none exists do we fall through to the reshape/peel path.
+  const sa = solveOrientations(arrows, gridW, gridH, { timeoutMs: opts.saMs ?? 1500, noSelfBlock: true });
+  if (sa.solved){
+    const out = arrows.map((a,i)=> sa.orient[i] ? { id:a.id, points:[...a.points].reverse() } : { id:a.id, points:a.points });
+    out.forEach((a,i)=>a.id='a'+String(i+1).padStart(2,'0'));
+    return { arrows: out, edits, solved:true, removed: out.length, total: arrowsIn.length };
+  }
+
   let remaining = arrows.map(a=>({ id:a.id, points:a.points, cells:cellsOf(a.points) }));
   const oriented = new Map();
   const occ = new Map(); for (const a of remaining) for (const c of a.cells) occ.set(c, a);  // cell -> owner

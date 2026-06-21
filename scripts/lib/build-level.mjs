@@ -30,7 +30,7 @@ export async function buildLevel(refPng, id, gridW=null, gridH=null, opts={}){
     for(let i=1;i<8;i++){ const t=i/8,px=px1+(px2-px1)*t,py=py1+(py2-py1)*t; let f=false;
       for(let d=-2;d<=2;d++){ if(vert?img.at(px+d,py)<lenient:img.at(px,py+d)<lenient){f=true;break;} } if(f)dc++; }
     return dc>=5; };
-  const design = designSolvable(tracedArrows, grid.gridW, grid.gridH, { gapDark });
+  const design = designSolvable(tracedArrows, grid.gridW, grid.gridH, { gapDark, saMs: 700 });
 
   // similarity: IoU of final-level edges vs detected reference edges
   const edgeSet = (arrows)=>{ const H=new Set(),V=new Set();
