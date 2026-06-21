@@ -734,10 +734,12 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
     const availW = (containerSize.w || 400) - padding * 2;
     const availH = (containerSize.h || 600) - 190;
     const rawCs = Math.min(Math.floor(availW / level.gridW), Math.floor(availH / level.gridH), 52);
-    const MIN_COMFORTABLE_CELL = 22;     // big daily boards: zoom in so the visible region
-    const TARGET_CELL = 26;              // renders at ~original cell size (spacious), pan to explore
+    // Daily boards are sized to FIT the screen, so only nudge zoom when cells are genuinely
+    // tiny (very small device); normally the whole board shows fit-to-screen, no panning.
+    const MIN_COMFORTABLE_CELL = 11;
+    const TARGET_CELL = 13;
     if (rawCs < MIN_COMFORTABLE_CELL) {
-      const targetZoom = Math.min(TARGET_CELL / rawCs, 3.2);
+      const targetZoom = Math.min(TARGET_CELL / rawCs, 1.5);
       setTimeout(() => {
         const zoomStart = performance.now();
         const zoomDuration = 1200;

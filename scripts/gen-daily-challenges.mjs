@@ -72,12 +72,14 @@ function dirIndex(dx, dy) {
 // 63 arrows). At density 0.6 these pack ~315 (Easy, ≈5× L82) up to ~660 (Kabus, ≈10×) arrows.
 // dens = raw maze fill target; designSolvable then trims it ~15pts to a solvable board
 // (e.g. raw 0.82 → ~66% filled, matching original L80). Higher tiers pack a bit denser.
+// Sized ~2.5-3.5× a normal level (L82 = 552 cells) so the WHOLE board fits the screen at a
+// comfortable cell size (no zoom/pan) — looking and playing exactly like an original, bigger.
 const TIERS = {
-  E:  { label: 'Easy',      gridW: 40, gridH: 70,  dens: 0.80 },  // 2800 cells ≈ 5× L82
-  M:  { label: 'Medium',    gridW: 44, gridH: 76,  dens: 0.82 },  // 3344 ≈ 6×
-  H:  { label: 'Hard',      gridW: 46, gridH: 84,  dens: 0.84 },  // 3864 ≈ 7×
-  VH: { label: 'Very Hard', gridW: 50, gridH: 94,  dens: 0.86 },  // 4700 ≈ 8.5×
-  K:  { label: 'Kabus',     gridW: 54, gridH: 102, dens: 0.88 },  // 5508 ≈ 10×
+  E:  { label: 'Easy',      gridW: 30, gridH: 40, dens: 0.80 },  // 1200 cells ≈ 2.2× L82
+  M:  { label: 'Medium',    gridW: 32, gridH: 44, dens: 0.82 },  // 1408 ≈ 2.5×
+  H:  { label: 'Hard',      gridW: 34, gridH: 48, dens: 0.84 },  // 1632 ≈ 3×
+  VH: { label: 'Very Hard', gridW: 36, gridH: 52, dens: 0.86 },  // 1872 ≈ 3.4×
+  K:  { label: 'Kabus',     gridW: 38, gridH: 56, dens: 0.88 },  // 2128 ≈ 3.9×
 };
 
 // Hard-leaning fortnightly rhythm — most days are Hard / Very-Hard / Kabus,
