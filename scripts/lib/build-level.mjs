@@ -2,7 +2,7 @@
 // Reference image → complete, guaranteed-solvable, overlap-free level.
 //   trace (lines) → designSolvable (constructive reverse-peel) → difficulty + similarity.
 import { loadGray, inkThreshold, calibrateGrid, detectEdgesRobust, segment } from './trace-core.mjs';
-import { designSolvable } from './completion.mjs';
+import { designSolvable, defragment } from './completion.mjs';
 import { difficulty } from './orient-solver.mjs';
 
 export async function buildLevel(refPng, id, gridW=null, gridH=null, opts={}){
@@ -13,7 +13,14 @@ export async function buildLevel(refPng, id, gridW=null, gridH=null, opts={}){
   const grid = calibrateGrid(img, gridThr, gridW, gridH);
   const edges = detectEdgesRobust(img, grid, gridThr, opts.faint ? thr : gridThr);
   const tracedPaths = segment(edges, grid);
-  const tracedArrows = tracedPaths.map((p,i)=>({ id:'t'+i, points:p }));
+  let tracedArrows = tracedPaths.map((p,i)=>({ id:'t'+i, points:p }));
+
+  // over-fragmented levels (many 1-cell stubs from prefer-straight splitting L-arrows at
+  // junctions) get de-fragmented: merge stubs into neighbors — same picture, fewer tiny arrows.
+  const lenA = a => { let n=0; for(let i=0;i<a.points.length-1;i++)n+=Math.abs(a.points[i+1][0]-a.points[i][0])+Math.abs(a.points[i+1][1]-a.points[i][1]); return n; };
+  const oneCellRatio = tracedArrows.length ? tracedArrows.filter(a=>lenA(a)===1).length/tracedArrows.length : 0;
+  const defragged = oneCellRatio > 0.28;
+  if (defragged) tracedArrows = defragment(tracedArrows, true);
 
   // the connecting edge (gx1,gy1)->(gx2,gy2) counts as a real missed line only if it reads dark
   // along most of its length (the 5/7 rule), so arrowhead-tip bleed doesn't trigger a merge
@@ -42,7 +49,7 @@ export async function buildLevel(refPng, id, gridW=null, gridH=null, opts={}){
   const report = {
     id, grid:`${grid.gridW}x${grid.gridH}`, gridProvided: !!(gridW&&gridH),
     tracedArrows: tracedArrows.length, finalArrows: design.arrows.length,
-    drops, trims, similarity:+(similarity*100).toFixed(1),
+    drops, trims, defragged, similarity:+(similarity*100).toFixed(1),
     difficulty: diff.score, band: diff.band,
     ms: Date.now()-t0, status: drops===0 ? 'faithful' : (similarity>=0.85 ? 'completed' : 'reworked'),
   };

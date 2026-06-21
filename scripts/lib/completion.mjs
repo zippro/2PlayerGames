@@ -86,6 +86,41 @@ export function mergeCollinear(arrowsIn, gapDark){
   return arrows;
 }
 
+// De-fragment: merge two arrows whose endpoints are ADJACENT cells into one path. Adds NO
+// new cells (both endpoints already exist) → the picture is unchanged; it only removes the
+// arrowhead between them. Targets over-fragmentation (prefer merges involving a 1-cell arrow).
+const lenP = points => { let n=0; for(let i=0;i<points.length-1;i++)n+=Math.abs(points[i+1][0]-points[i][0])+Math.abs(points[i+1][1]-points[i][1]); return n; };
+const simplifyPts = c => { if(c.length<=2)return c; const s=[c[0]]; for(let j=1;j<c.length-1;j++){const[px,py]=c[j-1],[cx,cy]=c[j],[nx,ny]=c[j+1]; if((cx-px)!==(nx-cx)||(cy-py)!==(ny-cy))s.push(c[j]);} s.push(c[c.length-1]); return s; };
+export function defragment(arrowsIn, onlyShort=true){
+  let arrows = arrowsIn.map(a=>({ id:a.id, points:a.points.map(p=>[...p]) }));
+  for (let pass=0; pass<arrows.length*2; pass++){
+    // endpoint index: cell -> { arrow index, atStart }
+    const ep = new Map();
+    arrows.forEach((a,i)=>{ ep.set(K(a.points[0][0],a.points[0][1]),{i,s:true}); ep.set(K(a.points[a.points.length-1][0],a.points[a.points.length-1][1]),{i,s:false}); });
+    let did=false;
+    for (let i=0;i<arrows.length && !did;i++){
+      const A=arrows[i];
+      for (const atStart of [true,false]){
+        const eA = atStart? A.points[0] : A.points[A.points.length-1];
+        for (const [dx,dy] of [[1,0],[-1,0],[0,1],[0,-1]]){
+          const nb = ep.get(K(eA[0]+dx, eA[1]+dy));
+          if (!nb || nb.i===i) continue;
+          const B = arrows[nb.i];
+          if (onlyShort && lenP(A.points)>1 && lenP(B.points)>1) continue;   // only de-frag if one is a stub
+          const aPath = atStart ? [...A.points].reverse() : A.points.map(p=>[...p]);  // ends at eA
+          const bPath = nb.s ? B.points.map(p=>[...p]) : [...B.points].reverse();      // starts at nb endpoint
+          const merged = simplifyPts([...aPath, ...bPath]);
+          // disjoint guaranteed (no shared cells), and no new cells added
+          arrows[i] = { id:A.id, points:merged }; arrows.splice(nb.i,1); did=true; break;
+        }
+        if (did) break;
+      }
+    }
+    if (!did) break;
+  }
+  return arrows;
+}
+
 const rayToEdge = (points, gridW, gridH) => {
   const tip=points[points.length-1], prev=points[points.length-2];
   const dx=Math.sign(tip[0]-prev[0]), dy=Math.sign(tip[1]-prev[1]); const ray=[];
