@@ -77,17 +77,16 @@ function dirIndex(dx, dy) {
 // "chunky/touching" look came from packing big cells DENSELY (~67%); at ~52% the same big cells read
 // as bold wires with clear lanes. A bigger grid (44×54) gives fine THIN lines (too thin); these
 // moderate grids fit the screen whole while letting each wire be thick and well-separated.
-// BIG CELLS (small grid) + LOW density. Big cells (~24-28px) make the proportional 22% stroke read
-// as a clean bold line (not fat), give the arrowheads room to look big, and make the gaps between
-// arrows wide. Low density (~45%) adds even more lane. This is the originals' look (cf. L8). The
-// cost is fewer arrows/day — bold+clean+big-heads needs big cells, which a screen can only fit so
-// many of. Do NOT enlarge the grid to add arrows without re-checking thickness/heads/gaps.
+// BIG CELLS + HIGH density (packed with long arrows, like original L80/L50 — no emptiness).
+// Cells stay ~20-22px so the daily's bold 22% stroke reads clean and arrowheads have room; because
+// the cells are big there is still a clear gap between wires even at ~68% fill (gap = cell − line ≈
+// 21−4.6 = 16px). The grids are sized so the board fills the screen edge-to-edge with long winders.
 const TIERS = {
-  E:  { label: 'Easy',      gridW: 26, gridH: 32, dens: 0.52 },
-  M:  { label: 'Medium',    gridW: 28, gridH: 34, dens: 0.52 },
-  H:  { label: 'Hard',      gridW: 30, gridH: 36, dens: 0.54 },
-  VH: { label: 'Very Hard', gridW: 32, gridH: 38, dens: 0.54 },
-  K:  { label: 'Kabus',     gridW: 34, gridH: 40, dens: 0.56 },
+  E:  { label: 'Easy',      gridW: 30, gridH: 38, dens: 0.82 },
+  M:  { label: 'Medium',    gridW: 32, gridH: 40, dens: 0.82 },
+  H:  { label: 'Hard',      gridW: 34, gridH: 42, dens: 0.84 },
+  VH: { label: 'Very Hard', gridW: 36, gridH: 44, dens: 0.84 },
+  K:  { label: 'Kabus',     gridW: 38, gridH: 46, dens: 0.86 },
 };
 
 // Hard-leaning fortnightly rhythm — most days are Hard / Very-Hard / Kabus,
@@ -98,10 +97,10 @@ const CYCLE = ['H', 'VH', 'K', 'H', 'M', 'VH', 'H', 'K', 'VH', 'H', 'E', 'VH', '
 // LONG — winding multi-segment arrows like the reference, not short stubs.
 // longChance = fraction of arrows that are long winders; longMax = extra length range.
 const THEMES = {
-  organic: { longChance: 0.12, longMax: 24 },
-  long:    { longChance: 0.24, longMax: 46 },  // dramatic board-spanning winders
-  snake:   { longChance: 0.16, longMax: 32 },
-  mixed:   { longChance: 0.18, longMax: 38 },
+  organic: { longChance: 0.32, longMax: 26 },
+  long:    { longChance: 0.55, longMax: 48 },  // dramatic board-spanning winders
+  snake:   { longChance: 0.40, longMax: 34 },
+  mixed:   { longChance: 0.45, longMax: 40 },
 };
 const THEME_KEYS = Object.keys(THEMES);
 
@@ -187,7 +186,7 @@ function genMaze(gridW, gridH, rng, density, longChance, longMax) {
     let sx, sy, tries = 0;
     do { sx = Math.floor(rng() * gridW); sy = Math.floor(rng() * gridH); tries++; } while (used.has(`${sx},${sy}`) && tries < 60);
     if (used.has(`${sx},${sy}`)) { misses++; continue; }
-    const maxLen = rng() < longChance ? 14 + Math.floor(rng() * longMax) : 5 + Math.floor(rng() * 9);
+    const maxLen = rng() < longChance ? 16 + Math.floor(rng() * longMax) : 8 + Math.floor(rng() * 10);
     const pts = [[sx, sy]]; used.add(`${sx},${sy}`); let cx = sx, cy = sy, dir = null;
     for (let i = 0; i < maxLen; i++) {
       const opts = [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([dx, dy]) => free(cx + dx, cy + dy));
