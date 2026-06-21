@@ -33,6 +33,7 @@ import { writeFileSync, mkdirSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 import { solve, getArrowCells, getEscapeDir } from '../lib/arrowLevels.js';
+import { designSolvable } from './lib/completion.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -69,12 +70,14 @@ function dirIndex(dx, dy) {
 // 1-cell stubs). arrows ≈ density × cells / avgLen, hence the large grids.
 // Daily boards are intentionally HUGE — 5×–10× a normal level (L82 = 23×24 = 552 cells,
 // 63 arrows). At density 0.6 these pack ~315 (Easy, ≈5× L82) up to ~660 (Kabus, ≈10×) arrows.
+// dens = raw maze fill target; designSolvable then trims it ~15pts to a solvable board
+// (e.g. raw 0.82 → ~66% filled, matching original L80). Higher tiers pack a bit denser.
 const TIERS = {
-  E:  { label: 'Easy',      gridW: 40, gridH: 70,  dens: 0.6 },  // 2800 cells ≈ 5× L82
-  M:  { label: 'Medium',    gridW: 44, gridH: 76,  dens: 0.6 },  // 3344 ≈ 6×
-  H:  { label: 'Hard',      gridW: 46, gridH: 84,  dens: 0.6 },  // 3864 ≈ 7×
-  VH: { label: 'Very Hard', gridW: 50, gridH: 94,  dens: 0.6 },  // 4700 ≈ 8.5×
-  K:  { label: 'Kabus',     gridW: 54, gridH: 102, dens: 0.6 },  // 5508 ≈ 10×
+  E:  { label: 'Easy',      gridW: 40, gridH: 70,  dens: 0.80 },  // 2800 cells ≈ 5× L82
+  M:  { label: 'Medium',    gridW: 44, gridH: 76,  dens: 0.82 },  // 3344 ≈ 6×
+  H:  { label: 'Hard',      gridW: 46, gridH: 84,  dens: 0.84 },  // 3864 ≈ 7×
+  VH: { label: 'Very Hard', gridW: 50, gridH: 94,  dens: 0.86 },  // 4700 ≈ 8.5×
+  K:  { label: 'Kabus',     gridW: 54, gridH: 102, dens: 0.88 },  // 5508 ≈ 10×
 };
 
 // Hard-leaning fortnightly rhythm — most days are Hard / Very-Hard / Kabus,
@@ -83,11 +86,12 @@ const CYCLE = ['H', 'VH', 'K', 'H', 'M', 'VH', 'H', 'K', 'VH', 'H', 'E', 'VH', '
 
 // Body-shape themes (escape directions are balanced separately). Lengths are
 // LONG — winding multi-segment arrows like the reference, not short stubs.
+// longChance = fraction of arrows that are long winders; longMax = extra length range.
 const THEMES = {
-  organic: { maxBends: 2, maxLen: 4 },
-  long:    { maxBends: 2, maxLen: 6 },
-  snake:   { maxBends: 3, maxLen: 4 },
-  mixed:   { maxBends: 3, maxLen: 5 },
+  organic: { longChance: 0.12, longMax: 24 },
+  long:    { longChance: 0.24, longMax: 46 },  // dramatic board-spanning winders
+  snake:   { longChance: 0.16, longMax: 32 },
+  mixed:   { longChance: 0.18, longMax: 38 },
 };
 const THEME_KEYS = Object.keys(THEMES);
 
@@ -160,53 +164,46 @@ function buildArrowAt(tx, ty, gridW, gridH, used, minFirst, maxLen, maxBends, di
   return null;
 }
 
-// ─── Build one big level (many LONG arrows, ~moderate density) ───
+// ─── Dense maze of long winding arrows (like the traced reference levels) ───
+// Pack the grid with self-avoiding random walks: mostly medium, occasionally a long
+// winder that snakes across the board. This produces the dense, varied, maze-like look
+// of the original levels (not sparse scattered stubs). Cells are disjoint (walk avoids
+// `used` + its own path) → no overlaps, no self-cross.
+function genMaze(gridW, gridH, rng, density, longChance, longMax) {
+  const used = new Set(); const arrows = []; const total = gridW * gridH;
+  const free = (x, y) => x >= 0 && y >= 0 && x < gridW && y < gridH && !used.has(`${x},${y}`);
+  let misses = 0;
+  while (used.size / total < density && misses < total * 2) {
+    let sx, sy, tries = 0;
+    do { sx = Math.floor(rng() * gridW); sy = Math.floor(rng() * gridH); tries++; } while (used.has(`${sx},${sy}`) && tries < 60);
+    if (used.has(`${sx},${sy}`)) { misses++; continue; }
+    const maxLen = rng() < longChance ? 12 + Math.floor(rng() * longMax) : 3 + Math.floor(rng() * 8);
+    const pts = [[sx, sy]]; used.add(`${sx},${sy}`); let cx = sx, cy = sy, dir = null;
+    for (let i = 0; i < maxLen; i++) {
+      const opts = [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([dx, dy]) => free(cx + dx, cy + dy));
+      if (!opts.length) break;
+      const straight = dir && opts.find(([dx, dy]) => dx === dir[0] && dy === dir[1]);
+      const pick = (straight && rng() < 0.55) ? straight : opts[Math.floor(rng() * opts.length)];
+      cx += pick[0]; cy += pick[1]; pts.push([cx, cy]); used.add(`${cx},${cy}`); dir = pick;
+    }
+    if (pts.length < 2) { misses++; continue; }
+    const s = [pts[0]];
+    for (let j = 1; j < pts.length - 1; j++) { const [px, py] = pts[j - 1], [ax, ay] = pts[j], [nx, ny] = pts[j + 1]; if ((ax - px) !== (nx - ax) || (ay - py) !== (ny - ay)) s.push(pts[j]); }
+    s.push(pts[pts.length - 1]);
+    arrows.push({ id: 't' + arrows.length, points: s }); misses = 0;
+  }
+  return arrows;
+}
+
+// ─── Build one big level: dense maze → designSolvable (orient + split to make it
+// strictly full-corridor solvable while keeping density, exactly like the traced levels) ───
 function buildLevel(gridW, gridH, theme, targetDens, rng) {
   const t = THEMES[theme];
-  const total = gridW * gridH;
-  const used = new Set();
-  const placed = [];
-  const dirCount = [0, 0, 0, 0];
-
-  const commit = (a) => { placed.push(a.points); dirCount[a.dirIdx]++; for (const c of a.cells) used.add(c); };
-  const isFree = (x, y) => !used.has(`${x},${y}`);
-
-  // Single packing loop until we reach the target density (not crammed). Tips are
-  // mostly random with occasional deepest-cell bias so the interior fills evenly.
-  // minFirst = 2 → every arrow is ≥3 cells (long, winding), never a 1-cell stub.
-  let misses = 0;
-  const missCap = Math.floor(total * 1.8); // scales with board size; high → pack closer to target
-  while (used.size / total < targetDens && misses < missCap) {
-    let tx, ty;
-    if (rng() < 0.35) {
-      // deepest of a few random free cells → fills the middle, avoids edge bias
-      let bd = -1; tx = -1;
-      for (let s = 0; s < 12; s++) {
-        const x = Math.floor(rng() * gridW), y = Math.floor(rng() * gridH);
-        if (!isFree(x, y)) continue;
-        const dep = Math.min(x, y, gridW - 1 - x, gridH - 1 - y);
-        if (dep > bd) { bd = dep; tx = x; ty = y; }
-      }
-      if (tx < 0) { misses++; continue; }
-    } else {
-      tx = Math.floor(rng() * gridW); ty = Math.floor(rng() * gridH);
-      if (!isFree(tx, ty)) { misses++; continue; }
-    }
-    // Long while there's room; ease toward shorter (min 3 cells) as it fills.
-    const density = used.size / total;
-    const maxLen = density < targetDens * 0.7 ? t.maxLen : Math.max(3, t.maxLen - 3);
-    const maxBends = density < targetDens * 0.7 ? t.maxBends : Math.max(1, t.maxBends - 2);
-    const a = buildArrowAt(tx, ty, gridW, gridH, used, 2, maxLen, maxBends, dirCount, rng);
-    if (!a) { misses++; continue; }
-    misses = 0; commit(a);
-  }
-
-  // Removal order = reverse of placement → store escapable-first (fast in-app solver).
-  const arrows = placed.slice().reverse().map((points, i) => ({
-    id: `d${String(i + 1).padStart(2, '0')}`,
-    points,
-  }));
-  return { gridW, gridH, arrows, density: used.size / total };
+  const maze = genMaze(gridW, gridH, rng, targetDens, t.longChance, t.longMax);
+  const r = designSolvable(maze, gridW, gridH, { saMs: 500 });
+  const arrows = r.arrows.map((a, i) => ({ id: `d${String(i + 1).padStart(2, '0')}`, points: a.points }));
+  let cells = 0; for (const a of arrows) cells += getArrowCells(a).size;
+  return { gridW, gridH, arrows, density: cells / (gridW * gridH) };
 }
 
 // ─── Verify: bounds, axis-aligned, no overlap, fully solvable ───
