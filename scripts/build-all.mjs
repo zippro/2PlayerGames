@@ -16,7 +16,7 @@ const mod0 = await loadLevels();
 const existing = mod0.LEVELS;
 const { canArrowEscape, getArrowCells } = mod0;
 const knownDims = new Map(existing.map(l=>[l.id,[l.gridW,l.gridH]]));
-const refPath = (id)=>{ const r = id<=50?'1-50':id<=100?'51-100':id<=150?'101-150':'151-200'; return `app/Screenshots/${r}/${id}.png`; };
+const refPath = (id)=>{ const r = id<=50?'1-50':id<=100?'51-100':id<=150?'101-150':id<=200?'151-200':id<=250?'201-250':'251-300'; return `app/Screenshots/${r}/${id}.png`; };
 
 const CONC = 6;
 const ids = []; for(let i=FROM;i<=TO;i++) if(existsSync(refPath(i))) ids.push(i);
@@ -74,8 +74,9 @@ const src = readFileSync(LEVELS_FILE,'utf8');
 const startM = src.indexOf('export const LEVELS = [');
 const head = src.slice(0, startM);
 // merge: built levels override existing; keep existing ones outside [FROM,TO]
+const maxId = Math.max(300, ...existing.map(l=>l.id), ...[...results.keys()]);
 const merged = [];
-for (let id=1; id<=200; id++){
+for (let id=1; id<=maxId; id++){
   if (results.has(id) && !results.get(id).error) merged.push(results.get(id).level);
   else { const ex = existing.find(l=>l.id===id); if (ex) merged.push(ex); }
 }
