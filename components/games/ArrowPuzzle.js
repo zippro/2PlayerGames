@@ -321,8 +321,8 @@ function computeArrowhead(vPts, cs, zf = 1) {
   }
   const tipX = tip[0] * cs;
   const tipY = tip[1] * cs;
-  const hL = Math.max(2.5 / zf, cs * 0.25);   // small floor ÷ zoom → heads stay proportional, never fat
-  const hW = Math.max(1.5 / zf, cs * 0.17);
+  const hL = Math.max(2.7 / zf, cs * 0.27);   // small floor ÷ zoom → heads stay proportional, never fat
+  const hW = Math.max(1.7 / zf, cs * 0.19);
   return {
     tipX, tipY, ndx, ndy, hL, hW,
     points: `${tipX},${tipY} ${tipX - ndx * hL + ndy * hW},${tipY - ndy * hL - ndx * hW} ${tipX - ndx * hL - ndy * hW},${tipY - ndy * hL + ndx * hW}`,
@@ -1141,7 +1141,7 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
     // CSS-scaled by `zoom`, so the floor is small + divided by zoom → it only binds when cells
     // get truly tiny; otherwise the proportional term (cs*0.18) wins → always ~18%, never fat.
     const zf = Math.max(1, zoom);
-    const strokeW = Math.max(1.5 / zf, cs * 0.18);
+    const strokeW = Math.max(1.7 / zf, cs * 0.21);
     const cornerR = cs * 0.22;
     const isBlockedRed = blockedRedIds.has(arrow.id);
     const ARROW_FLYING_COLOR = '#FFD700'; // golden yellow when escaping
