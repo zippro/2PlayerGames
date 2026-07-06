@@ -113,7 +113,10 @@ function sample() {
 }
 
 // ── live mode: query BigQuery (GA4 export), shape → window.JIGSART_ANALYTICS ──
-function live() {
+// PLAT = '' (everyone) | 'ANDROID' | 'IOS' — the GA4-export top-level `platform` column, folded into
+// the shared SUF filter so EVERY query is scoped to that platform. Run 3× (all / android / ios) so the
+// dashboard's All / Android / iOS toggle can swap datasets — mirrors Arrow's build-analytics-data.mjs.
+function live(PLAT = '') {
   if (!haveBq()) {
     console.error('✗ the `bq` CLI is not installed / not on PATH.');
     console.error('  Install the Google Cloud SDK, then:  gcloud auth login  &&  gcloud config set project ' + PROJECT);
@@ -122,9 +125,9 @@ function live() {
   }
   const DATASET = detectDataset();
   const T = `\`${PROJECT}.${DATASET}.events_*\``;
-  const SUF = `_TABLE_SUFFIX BETWEEN FORMAT_DATE('%Y%m%d', DATE_SUB(CURRENT_DATE(), INTERVAL ${DAYS} DAY)) AND FORMAT_DATE('%Y%m%d', CURRENT_DATE())`;
+  const SUF = `_TABLE_SUFFIX BETWEEN FORMAT_DATE('%Y%m%d', DATE_SUB(CURRENT_DATE(), INTERVAL ${DAYS} DAY)) AND FORMAT_DATE('%Y%m%d', CURRENT_DATE())${PLAT ? ` AND platform = '${PLAT}'` : ''}`;
   const VAL = `(SELECT COALESCE(value.double_value, value.float_value, CAST(value.int_value AS FLOAT64)) FROM UNNEST(event_params) WHERE key='value')`;
-  console.log(`Dataset ${DATASET} · last ${DAYS} days · project ${PROJECT}`);
+  console.log(`Dataset ${DATASET} · last ${DAYS} days · project ${PROJECT}${PLAT ? ' · ' + PLAT : ' · ALL'}`);
 
   const daily = bq(`
     SELECT FORMAT_DATE('%Y-%m-%d', PARSE_DATE('%Y%m%d', event_date)) AS date,
@@ -174,8 +177,23 @@ function live() {
       FROM ${T} WHERE ${SUF} AND event_name IN ('level_start','level_complete') GROUP BY level)
     SELECT level, starts, ROUND(100*SAFE_DIVIDE(completes,starts),1) AS completionRate, medSolve,
       ROUND(100*(1-SAFE_DIVIDE(LEAD(starts) OVER (ORDER BY level), starts)),1) AS churnPct
-    FROM p WHERE level IS NOT NULL ORDER BY level`)
-    .map((r) => ({ id: +r.level, starts: +r.starts, completionRate: r.completionRate == null ? null : +r.completionRate, avgSolveSec: r.medSolve == null ? null : Math.round(+r.medSolve), churnPct: r.churnPct == null ? null : +r.churnPct }));
+    FROM p WHERE level IS NOT NULL ORDER BY level`);
+  // Timestamp-derived median solve time (level_start→level_complete gap) as a FALLBACK so the metric
+  // is populated from EXISTING events immediately; the explicit duration_s param (above) takes over
+  // and is more robust once instrumented builds roll out.
+  const solveTs = bq(`
+    WITH e AS (SELECT user_pseudo_id, event_name, event_timestamp,
+        (SELECT value.int_value FROM UNNEST(event_params) WHERE key='level') AS level
+      FROM ${T} WHERE ${SUF} AND event_name IN ('level_start','level_complete')),
+      s AS (SELECT user_pseudo_id, level, MIN(event_timestamp) t FROM e WHERE event_name='level_start'    GROUP BY 1,2),
+      c AS (SELECT user_pseudo_id, level, MIN(event_timestamp) t FROM e WHERE event_name='level_complete' GROUP BY 1,2)
+    SELECT s.level, APPROX_QUANTILES((c.t - s.t)/1e6, 100)[OFFSET(50)] AS med
+    FROM s JOIN c USING (user_pseudo_id, level) WHERE c.t > s.t AND (c.t - s.t) < 1800e6 GROUP BY s.level`);
+  const solveTsByLevel = {};
+  solveTs.forEach((r) => { if (r.level != null && r.med != null) solveTsByLevel[+r.level] = Math.round(+r.med); });
+  const levels = lv.map((r) => ({ id: +r.level, starts: +r.starts, completionRate: r.completionRate == null ? null : +r.completionRate,
+    avgSolveSec: r.medSolve != null ? Math.round(+r.medSolve) : (solveTsByLevel[+r.level] != null ? solveTsByLevel[+r.level] : null),
+    churnPct: r.churnPct == null ? null : +r.churnPct }));
 
   // ── per-BUILD level data (grouped by app_info.version) — lets the dashboard isolate "this build
   //    only" (did changing a level in the newest build improve its churn vs the prior build?). Only
@@ -243,9 +261,18 @@ function live() {
       dailyRate: null, medianStreak: null,
     },
     daily, retention: { d1: ret.d1 == null ? null : +ret.d1, d7: ret.d7 == null ? null : +ret.d7, d30: ret.d30 == null ? null : +ret.d30 },
-    revByFormat, adImps, ecpm, rewarded: { clue: null, heart: null }, levels: lv,
+    revByFormat, adImps, ecpm, rewarded: { clue: null, heart: null }, levels,
     streak: null,
   };
 }
 
-write(SAMPLE ? sample() : live());
+if (SAMPLE) {
+  write(sample());
+} else {
+  // aggregate at the top level (dashboard back-compat) + each platform under .platforms so the
+  // All / Android / iOS toggle can swap datasets. iOS is empty until the iOS build ships to the App Store.
+  const all = live('');
+  const android = live('ANDROID');
+  const ios = live('IOS');
+  write({ ...all, platforms: { android, ios } });
+}
