@@ -73,14 +73,23 @@ if (!haveBq()) {
 
 const DATASET = detectDataset();
 const T = `\`${PROJECT}.${DATASET}.events_*\``;            // daily tables (events_YYYYMMDD)
+// Explicit date range overrides the rolling window: --from YYYYMMDD --to YYYYMMDD (dashes ok).
+const FROM = (opt('from', '') || '').replace(/-/g, '');
+const TO = (opt('to', '') || '').replace(/-/g, '');
+const RANGE = FROM && TO;
 // date window as _TABLE_SUFFIX bounds (YYYYMMDD). Include intraday too via a UNION-friendly wildcard.
-const SUF = `_TABLE_SUFFIX BETWEEN FORMAT_DATE('%Y%m%d', DATE_SUB(CURRENT_DATE(), INTERVAL ${DAYS} DAY)) AND FORMAT_DATE('%Y%m%d', CURRENT_DATE())`;
+const SUF = RANGE
+  ? `_TABLE_SUFFIX BETWEEN '${FROM}' AND '${TO}'`
+  : `_TABLE_SUFFIX BETWEEN FORMAT_DATE('%Y%m%d', DATE_SUB(CURRENT_DATE(), INTERVAL ${DAYS} DAY)) AND FORMAT_DATE('%Y%m%d', CURRENT_DATE())`;
 // Fresh variant (lower bound only): "intraday_YYYYMMDD" sorts AFTER any digit suffix, so >= keeps
 // today's partial (intraday) table too. Used for the 3-day-churn window, where an up-to-the-minute
 // "now" is what decides who has truly been gone 3 days. The daily-only SUF stays for the time-series
-// charts (so today's partial day can't dip the DAU/revenue line).
-const SUF_FRESH = `_TABLE_SUFFIX >= FORMAT_DATE('%Y%m%d', DATE_SUB(CURRENT_DATE(), INTERVAL ${DAYS} DAY))`;
-console.log(`Dataset ${DATASET} · last ${DAYS} days · project ${PROJECT}`);
+// charts (so today's partial day can't dip the DAU/revenue line). For an explicit range we bound it
+// to [from,to] so the churn is measured strictly within the chosen window.
+const SUF_FRESH = RANGE
+  ? `_TABLE_SUFFIX BETWEEN '${FROM}' AND '${TO}'`
+  : `_TABLE_SUFFIX >= FORMAT_DATE('%Y%m%d', DATE_SUB(CURRENT_DATE(), INTERVAL ${DAYS} DAY))`;
+console.log(RANGE ? `Dataset ${DATASET} · ${FROM}–${TO} · project ${PROJECT}` : `Dataset ${DATASET} · last ${DAYS} days · project ${PROJECT}`);
 
 // ── queries — wrapped in buildData(PLAT) so we run the SAME set per platform.
 //    PLAT = '' (everyone) | "AND platform = 'ANDROID'" | "AND platform = 'IOS'".  `platform` is the
@@ -237,6 +246,21 @@ console.log('Querying all users…');   const all = buildData('');
 console.log('Querying Android…');      const android = buildData("AND platform = 'ANDROID'");
 console.log('Querying iOS…');          const ios = buildData("AND platform = 'IOS'");
 
+// ── per-DAY per-LEVEL starts → powers the dashboard's date-range picker WITHOUT any live queries.
+//    One small scan per build (level_start only, capped like every query); the picker sums these
+//    client-side for any chosen [from,to], so checking data costs $0. Stored compactly (only non-zero,
+//    all-platforms) to keep data.js small. Shape: { 'YYYY-MM-DD': { level: distinctStarts } }. ──
+console.log('Querying daily per-level starts (date-range picker source)…');
+const dlRows = bq(`
+  SELECT FORMAT_DATE('%Y-%m-%d', PARSE_DATE('%Y%m%d', event_date)) AS date,
+    (SELECT value.int_value FROM UNNEST(event_params) WHERE key='level') AS level,
+    COUNT(DISTINCT user_pseudo_id) AS starts
+  FROM ${T} WHERE ${SUF} AND event_name='level_start'
+    AND (SELECT value.int_value FROM UNNEST(event_params) WHERE key='level') IS NOT NULL
+  GROUP BY date, level`);
+const dailyLevels = {};
+for (const row of dlRows) { const st = n(row.starts); if (!st) continue; (dailyLevels[row.date] = dailyLevels[row.date] || {})[n(row.level)] = st; }
+
 // ── per-BUILD level data (grouped by app_info.version) so the dashboard can isolate "this build
 //    only" — e.g. did changing level 7 in the latest build improve its churn vs the prior build?
 //    Only builds that actually logged level events appear (pre-analytics-fix builds logged none).
@@ -338,6 +362,23 @@ async function applyMaxRevenue(data) {
   console.log(`  💰 MAX revenue $${data.kpis.revenueUSD} · ${totImp} impressions · ${Object.keys(byDay).length} days  (inter $${r2(rev.interstitial)} / rew $${r2(rev.rewarded)} / ban $${r2(rev.banner)})`);
 }
 
+// ── Push notification stats. Firebase Analytics AUTO-logs these for FCM notifications, so this shows
+//    real delivery + engagement with no app change: notification_receive = REACHED (landed on device),
+//    notification_open = CLICKED, notification_dismiss = swiped away. Gives the operator the visibility
+//    that was missing (why push "felt" dead even though it delivers). ──
+console.log('Querying push notification stats…');
+const pushRows = bq(`
+  SELECT FORMAT_DATE('%Y-%m-%d', PARSE_DATE('%Y%m%d', event_date)) AS date,
+    COUNTIF(event_name='notification_receive')  AS received,
+    COUNTIF(event_name='notification_open')     AS opened,
+    COUNTIF(event_name='notification_dismiss')  AS dismissed
+  FROM ${T} WHERE ${SUF} AND event_name IN ('notification_receive','notification_open','notification_dismiss')
+  GROUP BY date ORDER BY date`);
+const pushDaily = pushRows.map((r) => ({ date: r.date, received: n(r.received), opened: n(r.opened), dismissed: n(r.dismissed) }));
+const pushTot = pushDaily.reduce((a, d) => ({ received: a.received + d.received, opened: a.opened + d.opened, dismissed: a.dismissed + d.dismissed }), { received: 0, opened: 0, dismissed: 0 });
+const push = { daily: pushDaily, totals: { ...pushTot, ctr: pushTot.received ? Math.round((1000 * pushTot.opened) / pushTot.received) / 10 : 0 } };
+console.log(`  push: ${pushTot.received} received · ${pushTot.opened} opened (${push.totals.ctr}% CTR) · ${pushTot.dismissed} dismissed`);
+
 // ── assemble ARROW_DATA — aggregate at the top level (dashboard back-compat) + each platform under
 //    .platforms so the dashboard's All / Android / iOS toggle can swap datasets. ──
 const daily = all.daily;
@@ -347,8 +388,10 @@ const data = {
     generated: new Date().toISOString().slice(0, 16).replace('T', ' '), sample: false, empty: daily.length === 0 },
   ...all,
   platforms: { android, ios },
+  dailyLevels,                             // { date: { level: starts } } → client-side date-range churn (no live queries)
   builds,                                  // per-app-version level data (newest first) for the Build filter + comparison
   latestBuild: builds[0] ? builds[0].version : null,
+  push,                                    // notification delivery/engagement: {daily[], totals{received,opened,dismissed,ctr}}
 };
 
 await applyMaxRevenue(data);   // override revenue with live AppLovin MAX numbers (no app update needed)
