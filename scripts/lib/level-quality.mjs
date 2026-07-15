@@ -183,8 +183,52 @@ export function fillEmptiness(level, target=RULES.FILL_TARGET, opts={}){
   };
   pass(true);    // 1) immediately-escapable zigzags — fills open regions fast
   pass(false);   // 2) ENCLOSED POCKETS — arrow escapes later; the solvable() gate above keeps it valid
-  arrows=arrows.map((a,i)=>({id:'a'+String(i+1).padStart(2,'0'),points:a.points}));
+  // opts.keepIds (interactive "Fill spaces"): leave EXISTING arrows byte-identical (same id + order) so
+  // the board doesn't visually reshuffle — only the newly-added fill arrows are relabelled. Default
+  // renumbers everything (clean output for the generation pipeline).
+  if(opts.keepIds){ const base=level.arrows.length; arrows=arrows.map((a,i)=> i<base ? a : {id:'f'+String(i-base+1).padStart(2,'0'),points:a.points}); }
+  else arrows=arrows.map((a,i)=>({id:'a'+String(i+1).padStart(2,'0'),points:a.points}));
   return { level:{...level,gridW:gw,gridH:gh,arrows}, added };
+}
+
+// ── SURGICAL "make short arrows + short-head-turns longer" ──────────────────────────────────────────
+// ONLY touches arrows that are too short (totalLen < MIN_KEEP_LEN) or head-turns (turn then a <MIN_HEAD
+// head). Each is EXTENDED IN PLACE — grow the head forward into free cells (best), else grow the tail
+// back, else (head-turn) reverse so the long body becomes the head. Every OTHER arrow is left exactly
+// as-is (same id, same order → same colour). Never deletes, never adds, never fills, never renumbers.
+export function lengthenShort(level){
+  const {gridW:gw,gridH:gh}=level;
+  let arrows=level.arrows.map(a=>({id:a.id,points:a.points.map(p=>[...p])}));
+  const otherCells=(i)=>{ const s=new Set(); arrows.forEach((b,j)=>{ if(j!==i) for(const k of getArrowCells(b)) s.add(k); }); return s; };
+  const okReplace=(i,pts)=>{ const na={id:arrows[i].id,points:pts}; const trial=arrows.map((b,j)=>j===i?na:b);
+    return isSimple(pts) && !selfBlocks(na,gw,gh) && overlapFree(trial) && solvable(trial,gw,gh) ? trial : null; };
+  let fixed=0;
+  for(let i=0;i<arrows.length;i++){
+    const a=arrows[i];
+    const short=totalLen(a.points)<RULES.MIN_KEEP_LEN, headTurn=isHeadTurn(a);
+    if(!short && !headTurn) continue;
+    const other=otherCells(i);
+    // 1) grow the HEAD forward (escape direction) into free cells
+    const {dx,dy}=getEscapeDir(a); let done=false;
+    if(dx||dy){ let tip=a.points[a.points.length-1], nx=tip[0], ny=tip[1], grew=0;
+      while(grew<8){ const cx=nx+dx, cy=ny+dy; if(cx<0||cy<0||cx>=gw||cy>=gh||other.has(cx+','+cy)) break; nx=cx; ny=cy; grew++;
+        const cand=a.points.slice(0,-1).concat([[nx,ny]]);
+        if(totalLen(cand)>=RULES.MIN_KEEP_LEN && lastSeg(cand)>=RULES.MIN_HEAD){ const t=okReplace(i,cand); if(t){arrows=t; fixed++; done=true;} break; } }
+    }
+    if(done) continue;
+    // 2) grow the TAIL backward (opposite of the first segment) into free cells
+    if(a.points.length>=2){ const p0=a.points[0],p1=a.points[1]; const bx=Math.sign(p0[0]-p1[0]), by=Math.sign(p0[1]-p1[1]);
+      if(bx||by){ let nx=p0[0], ny=p0[1], grew=0;
+        while(grew<8){ const cx=nx+bx, cy=ny+by; if(cx<0||cy<0||cx>=gw||cy>=gh||other.has(cx+','+cy)) break; nx=cx; ny=cy; grew++;
+          const cand=[[nx,ny]].concat(a.points.slice(1));
+          if(totalLen(cand)>=RULES.MIN_KEEP_LEN){ const t=okReplace(i,cand); if(t){arrows=t; fixed++; done=true;} break; } } }
+    }
+    if(done) continue;
+    // 3) head-turn with no room to grow → reverse (long body becomes the head)
+    if(headTurn){ const rp=a.points.slice().reverse(); if(!isHeadTurn({points:rp})){ const t=okReplace(i,rp); if(t){arrows=t; fixed++;} } }
+  }
+  const lvl={...level,gridW:gw,gridH:gh,arrows};
+  return { level:lvl, fixed, ...assess(lvl) };
 }
 
 // ── direction rebalance ──
