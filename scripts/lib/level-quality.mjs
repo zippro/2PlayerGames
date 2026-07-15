@@ -159,15 +159,20 @@ function tryWalk(sx,sy,gw,gh,occ,requireRay=true,segCap=5){
   }
   return null;
 }
-export function fillEmptiness(level, target=RULES.FILL_TARGET){
+export function fillEmptiness(level, target=RULES.FILL_TARGET, opts={}){
   let {gridW:gw,gridH:gh}=level; let arrows=level.arrows.map(a=>({id:a.id,points:a.points.map(p=>[...p])}));
   let occ=occSet(arrows); const total=gw*gh; let added=0;
+  // Hard TIME BUDGET so a huge grid can never hang the UI: each solvability re-check is O(arrows²), and a
+  // big enlarged grid has thousands of empty cells → without this, fill (and expand, which fills a grown
+  // grid) could run for minutes. On timeout we stop with whatever we've placed — still valid + solvable.
+  const deadline = Date.now() + (opts.deadlineMs || 2500);
   const order=[]; for(let y=0;y<gh;y++) for(let x=0;x<gw;x++) order.push([x,y]);
   const pass=(requireRay)=>{ let tries=0, maxTries=total*(requireRay?10:12);
     // pocket pass builds SHORT contained arrows (segCap 2) so they stay inside the empty region and
     // don't cross into other arrows' escape paths; the open pass can run long zigzags.
     const segCap=requireRay?5:3;
     while(occ.size/total < target && tries<maxTries){ tries++;
+      if((tries & 63)===0 && Date.now()>deadline) break;   // time budget — bail with a valid partial fill
       const [ex,ey]=order[(tries*97)%order.length]; if(occ.has(K(ex,ey))) continue;
       let cand=tryWalk(ex,ey,gw,gh,occ,requireRay,segCap);
       if(!cand && requireRay){ let best=null; for(const d1 of DIRS) for(const d2 of PERP[d1.join(',')]){ const c=tryL(ex,ey,d1,d2,gw,gh,occ); if(c&&(!best||totalLen(c.points)>totalLen(best.points))) best=c; } cand=best; }
@@ -249,3 +254,47 @@ export function refine(level, opts={}){
   const f1=autoFix(level, opts); const f2=fillEmptiness(f1.level, target);
   const f3=rebalanceDirections(f2.level); const a=assess(f3); // rebalanceDirections returns the level directly (not {level})
   return { level:f3, log:{...f1.log,filled:f2.added,fillTarget:+target.toFixed(2)}, ...a }; }
+
+// ── MIXER ── create a NEW level by blending the arrow SHAPES from 2+ source levels, then refining to
+// quality. The output reuses the sources' real arrows (so it "feels" like a hybrid of them) but is
+// guaranteed solvable + valid + on-rule: we greedily place source arrows that fit without overlap and
+// keep the board solvable, then refine() fills gaps + varies directions + enforces the quality gate.
+//   strategy 'blend'  — pool every source arrow, shuffle, place what fits (spatial overlay of shapes).
+//   strategy 'splice' — give each source its own vertical band of the target grid (recognisable halves).
+// opts: { strategy, gridW, gridH }. Returns { level, pass, violations, stats, seeded }.
+export function mixLevels(sources, opts={}) {
+  if (!Array.isArray(sources) || !sources.length) return null;
+  const src = sources.filter(s => s && Array.isArray(s.arrows) && s.arrows.length);
+  if (!src.length) return null;
+  const CAP = 44;
+  const gw = Math.max(4, Math.min(CAP, opts.gridW || Math.max(...src.map(s=>s.gridW||8))));
+  const gh = Math.max(4, Math.min(CAP, opts.gridH || Math.max(...src.map(s=>s.gridH||8))));
+  let cands = [];
+  if ((opts.strategy||'blend') === 'splice' && src.length >= 2) {
+    const n = Math.min(src.length, 4), bandW = gw / n;
+    src.slice(0, n).forEach((s, i) => {
+      const x0 = Math.round(i * bandW);
+      for (const a of s.arrows) { const xs = a.points.map(p=>p[0]); const dx = x0 - Math.min(...xs);
+        cands.push({ points: a.points.map(([x,y]) => [x+dx, y]) }); }
+    });
+  } else {
+    for (const s of src) for (const a of s.arrows) cands.push({ points: a.points.map(p=>[...p]) });
+  }
+  cands = shuffled(cands);
+  let placed = [], occ = new Set(), i = 0;
+  for (const c of cands) {
+    if (placed.length >= RULES.MAX_ARROWS) break;
+    if (!c.points.every(([x,y]) => x>=0 && y>=0 && x<gw && y<gh)) continue;   // fits the target grid
+    if (!isSimple(c.points)) continue;
+    const cells = getArrowCells({ points: c.points });
+    let clash = false; for (const k of cells) if (occ.has(k)) { clash = true; break; }
+    if (clash) continue;
+    const arrow = { id: 'm'+(i++), points: c.points };
+    if (selfBlocks(arrow, gw, gh)) continue;
+    const trial = [...placed, arrow];
+    if (!solvable(trial, gw, gh)) continue;                                   // never break solvability
+    placed = trial; for (const k of cells) occ.add(k);
+  }
+  const r = refine({ gridW: gw, gridH: gh, arrows: placed }, { crop: false }); // fill gaps + vary + gate
+  return { ...r, seeded: placed.length };
+}
