@@ -255,6 +255,38 @@ export function rebalanceDirections(level){
     const trial=arrows.map((x,j)=>j===i?{id:x.id,points:rp}:x);
     if(!solvable(trial,gw,gh)) return false;
     arrows=trial; return true; };
+  // RE-ROUTE arrow i's HEAD to escape a DIFFERENT direction (≠ avoid): keep the body up to an elbow
+  // near the tip, then regrow the last segment into a perpendicular lane with a clear escape ray. This
+  // is what breaks EDGE clusters — a left-edge column of left-arrows can't be reversed (their ray would
+  // cross the whole board) but many CAN bend to escape up/down. Returns the new dir letter or null.
+  const reroute=(i,avoid)=>{ const a=arrows[i], P=a.points; if(P.length<2) return null;
+    const other=new Set(); arrows.forEach((b,j)=>{ if(j!==i) for(const k of getArrowCells(b)) other.add(k); });
+    const T=P[P.length-1], Q=P[P.length-2];
+    const sx=Math.sign(T[0]-Q[0]), sy=Math.sign(T[1]-Q[1]);              // last-segment (head) direction
+    const segLen=Math.abs(T[0]-Q[0])+Math.abs(T[1]-Q[1]);
+    // Bend the HEAD at the tip (back=0 keeps EVERY cell, only adds a perpendicular head), then 1–2 cells
+    // back toward the tail if the tip is boxed in. Keeping the long body is what stops reroute from
+    // truncating a straight arrow into a stub + leaving a gap. Solvability — NOT an immediately-clear ray
+    // — is the escape test, because a dense-board arrow escapes only after its neighbours have peeled off.
+    for(let back=0; back<=Math.min(2,segLen-1); back++){
+      const elbow=[T[0]-sx*back, T[1]-sy*back];
+      const base = back===0 ? P.map(p=>[...p]) : P.slice(0,P.length-1).map(p=>[...p]).concat([elbow]);
+      const keepSet=getArrowCells({points: base.length>=2?base:[base[0],base[0]]});
+      for(const [dx,dy] of DIRS){
+        if(dx===sx && dy===sy) continue;                                // must turn off the incoming segment
+        if(dx===-sx && dy===-sy) continue;                              // don't fold back along the body
+        const nd = dy>0?'D':dy<0?'U':dx>0?'R':'L'; if(nd===avoid) continue;
+        let hx=elbow[0],hy=elbow[1],len=0;
+        while(len<8){ const nx=hx+dx,ny=hy+dy,k=nx+','+ny; if(nx<0||ny<0||nx>=gw||ny>=gh||other.has(k)||keepSet.has(k)) break; hx=nx;hy=ny;len++; }
+        if(len<RULES.MIN_HEAD) continue;
+        const np=base.concat([[hx,hy]]), na={id:a.id,points:np};
+        if(!isSimple(np)||isHeadTurn(na)||selfBlocks(na,gw,gh)||dirOf(na)===avoid) continue;
+        const trial=arrows.map((x,j)=>j===i?na:x);
+        if(!overlapFree(trial)||!solvable(trial,gw,gh)) continue;        // solvability is the ONLY escape test
+        arrows=trial; return nd;
+      }
+    }
+    return null; };
   // 1) GLOBAL: keep the dominant escape direction under MAX_DIR_SHARE.
   const counts=()=>{ const d={U:0,D:0,L:0,R:0}; for(const a of arrows) d[dirOf(a)]++; return d; };
   const share=(d)=>Math.max(...Object.values(d))/(arrows.length||1);
@@ -278,8 +310,11 @@ export function rebalanceDirections(level){
     const order=arrows.map((_,i)=>i).sort((i,j)=>localSame(j)-localSame(i)); // most-clustered first
     for(const i of order){
       const s0=localSame(i); if(s0<MAXSAME) continue;
-      const saved=arrows[i].points.map(p=>[...p]);
-      if(flip(i)){ if(localSame(i)>=s0){ arrows=arrows.map((x,j)=>j===i?{id:x.id,points:saved}:x); } else any=true; } // revert if the flip didn't reduce the local clump
+      const saved=arrows[i].points.map(p=>[...p]), dir0=dirOf(arrows[i]);
+      // (a) cheap reverse (down↔up / left↔right) — keeps cells
+      if(flip(i)){ if(localSame(i)<s0){ any=true; continue; } arrows=arrows.map((x,j)=>j===i?{id:x.id,points:saved}:x); }
+      // (b) re-route the head to a perpendicular escape — the fix for EDGE clusters where reverse can't work
+      if(reroute(i,dir0)){ cents[i]=centroid(arrows[i]); if(localSame(i)<s0){ any=true; } else { arrows=arrows.map((x,j)=>j===i?{id:x.id,points:saved}:x); cents[i]=centroid(arrows[i]); } }
     }
     if(!any) break;
   }
