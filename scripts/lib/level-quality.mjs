@@ -1,0 +1,251 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// LEVEL QUALITY RULE — the standard every NEW Arrow Sort Out level must pass.
+// (2026-07-10, user, for LEVELS-TO-COME only — existing levels are NOT touched.)
+//
+// Exact requirements the user set:
+//   • ZERO 1-cell head-turns   — an arrow that turns then heads out for only 1 cell. Strict.
+//   • ≤ ONE_CELL_MAX 1-cell arrows per level — a few tiny straight dashes are OK, not many.
+//   • NO emptiness — FILL gaps with LONG arrows (generate them; don't just crop).
+//   • NO isolated strays ("two arrows at top, meaningless").
+//   • NO monotony ("too many arrows all the same way, no turning").
+//   + hard invariants: solvable, no overlap, no self-block, no self-cross, in-bounds.
+//
+// Pipeline:  refine(level) = autoFix → fillEmptiness → assess
+//   autoFix       — extend/drop head-turns to zero, cap 1-cell arrows, drop strays, crop tight.
+//   fillEmptiness — add LONG straight arrows in empty space, each with a clear escape ray so the
+//                   level stays solvable by construction (reverse-peel), until it's dense.
+//   assess        — strict gate; a level that still fails is EXCLUDED + reported (send a new shot).
+// ─────────────────────────────────────────────────────────────────────────────
+import { createRequire } from 'module';
+const require = createRequire(import.meta.url);
+const { getArrowCells, getEscapeDir, canArrowEscape } = require('../../lib/arrowLevels.js');
+
+export const RULES = {
+  MIN_HEAD: 2,         // a TURNING arrow's last segment must be >= this (zero 1-cell head-turns)
+  MIN_KEEP_LEN: 4,     // every FINAL arrow must span >= this many cells. Short arrows (1-grid stubs,
+                       //   2-3 cell nubs) are DELETED and REPLACED with fresh long turning arrows —
+                       //   never nudged "one grid longer" (which still leaves a stub).
+  ONE_CELL_MAX: 0,     // implied by MIN_KEEP_LEN — zero 1-cell arrows
+  FILL_TARGET: 0.40,   // fallback density target (refine() overrides this ADAPTIVELY to the source's
+                       //   own density, capped at FILL_CAP, so fixing a level never adds emptiness)
+  FILL_CAP: 0.88,      // hard ceiling; refine() aims at max(source density, MIN_GOOD_FILL) under this
+  MIN_GOOD_FILL: 0.65, // even a sparse source gets filled up to at least this (no emptiness)
+  FILL_MIN_LEN: 4,     // generated fill arrows are LONG (>= this); the walk varies lengths well above it
+  MIN_FILL: 0.24,      // reject if still below this after filling (couldn't be made dense enough)
+  MAX_DIR_SHARE: 0.50, // most-common escape direction may cover at most this fraction ("different ways")
+  MIN_TURN_SHARE: 0.45,// at least this fraction of arrows must BEND — forces complex turning levels,
+                       //   not boring straight parallel runs (good demo levels sit at 0.47-0.69)
+  MIN_STRAIGHT_RUN_OK: true, // (marker) straightness is bounded by MIN_TURN_SHARE above
+  MAX_EMPTY_LINE: 0.10,// at most this fraction of rows (and cols) may be fully empty
+  MIN_ARROWS: 8, MAX_ARROWS: 260,
+  FRAG_MIN_CELLS: 8,   // a disconnected blob smaller than max(this, 6% of cells) is a stray
+};
+
+// ── geometry ──
+const K = (x,y) => x+','+y;
+const segLens = (p) => { const s=[]; for(let i=0;i<p.length-1;i++) s.push(Math.abs(p[i+1][0]-p[i][0])+Math.abs(p[i+1][1]-p[i][1])); return s; };
+export const totalLen = (p) => segLens(p).reduce((a,b)=>a+b,0);
+export const lastSeg  = (p) => { const s=segLens(p); return s.length?s[s.length-1]:0; };
+const hasTurn = (p) => { for(let i=1;i<p.length-1;i++){ const ax=Math.sign(p[i][0]-p[i-1][0]),ay=Math.sign(p[i][1]-p[i-1][1]),bx=Math.sign(p[i+1][0]-p[i][0]),by=Math.sign(p[i+1][1]-p[i][1]); if(ax!==bx||ay!==by) return true; } return false; };
+const dirOf = (a) => { const {dx,dy}=getEscapeDir(a); return dy>0?'D':dy<0?'U':dx>0?'R':'L'; };
+const isHeadTurn = (a) => hasTurn(a.points) && lastSeg(a.points) < RULES.MIN_HEAD;
+const isOneCell  = (a) => totalLen(a.points) === 1;
+
+// ── invariants ──
+function overlapFree(arrows){ const o={}; for(const a of arrows) for(const k of getArrowCells(a)){ if(o[k]!=null&&o[k]!==a.id) return false; o[k]=a.id; } return true; }
+function selfBlocks(a,gw,gh){ const c=getArrowCells(a),t=a.points[a.points.length-1],{dx,dy}=getEscapeDir(a); let x=t[0]+dx,y=t[1]+dy; while(x>=0&&x<gw&&y>=0&&y<gh){ if(c.has(K(x,y))) return true; x+=dx; y+=dy; } return false; }
+function isSimple(p){ const seen=new Set(); for(let i=0;i<p.length-1;i++){ let x=p[i][0],y=p[i][1]; const x2=p[i+1][0],y2=p[i+1][1]; const dx=Math.sign(x2-x),dy=Math.sign(y2-y); while(x!==x2||y!==y2){ const k=K(x,y); if(seen.has(k)) return false; seen.add(k); x+=dx; y+=dy; } } const l=p[p.length-1]; if(seen.has(K(l[0],l[1]))) return false; return true; }
+function solvable(arrows,gw,gh){ let a=arrows.map(x=>({id:x.id,points:x.points.map(q=>[...q])})); let prog=true; while(prog){prog=false; for(let i=0;i<a.length;i++){ if(canArrowEscape(a[i],a,gw,gh)){a.splice(i,1);prog=true;i--;} }} return a.length===0; }
+export const cleanValid = (arrows,gw,gh) => arrows.length>0 && overlapFree(arrows) && arrows.every(a=>!selfBlocks(a,gw,gh)) && arrows.every(a=>isSimple(a.points)) && solvable(arrows,gw,gh);
+
+// ── connected components (4-connectivity over occupied cells) ──
+function components(arrows){ const owner=new Map(); arrows.forEach((a,i)=>{ for(const k of getArrowCells(a)) owner.set(k,i); });
+  const seen=new Set(), comps=[];
+  for(const start of owner.keys()){ if(seen.has(start)) continue; const stack=[start]; let cells=0; const aset=new Set(); seen.add(start);
+    while(stack.length){ const k=stack.pop(); cells++; aset.add(owner.get(k)); const [x,y]=k.split(',').map(Number);
+      for(const [nx,ny] of [[x+1,y],[x-1,y],[x,y+1],[x,y-1]]){ const nk=K(nx,ny); if(owner.has(nk)&&!seen.has(nk)){seen.add(nk);stack.push(nk);} } }
+    comps.push({cells,arrows:[...aset]}); }
+  return comps;
+}
+
+// ── auto-fix ──
+function extendHead(p,gw,gh){ const q=p.map(c=>[...c]); const n=q.length,t=q[n-1],pr=q[n-2]; const dx=Math.sign(t[0]-pr[0]),dy=Math.sign(t[1]-pr[1]); const need=RULES.MIN_HEAD-lastSeg(q); const nt=[t[0]+dx*need,t[1]+dy*need]; if(nt[0]<0||nt[1]<0||nt[0]>=gw||nt[1]>=gh) return null; q[n-1]=nt; return q; }
+
+export function autoFix(level, opts={}){
+  let gw=level.gridW, gh=level.gridH;
+  let arrows=level.arrows.map((a,i)=>({id:a.id||('a'+i),points:a.points.map(p=>[...p])}));
+  const log={extended:0,dropped:0,strays:0,cropped:false,filled:0};
+
+  // 1. Fix head-turns on LONG arrows by REVERSING them (the long body becomes the head → a full,
+  //    proper arrow, no cells lost). We do NOT extend: nudging a stub "one grid longer" still leaves
+  //    a stub, which is exactly what the user rejected.
+  log.reversed=0;
+  let changed=true;
+  while(changed){ changed=false;
+    for(let i=0;i<arrows.length;i++){ const a=arrows[i]; if(!isHeadTurn(a)) continue;
+      const rp=a.points.slice().reverse();
+      if(!isHeadTurn({points:rp})){ const trial=arrows.map((x,j)=>j===i?{id:x.id,points:rp}:x); if(cleanValid(trial,gw,gh)){ arrows=trial; log.reversed++; changed=true; } }
+    }
+  }
+  // 2. DELETE every SHORT (< MIN_KEEP_LEN) or still-head-turning arrow. The fill step then REPLACES
+  //    the freed space with fresh LONG, varied, turning arrows — "delete them and create new arrows
+  //    which are longer, fill the empty areas, looking different ways."
+  { const before=arrows.length; arrows=arrows.filter(a=>totalLen(a.points)>=RULES.MIN_KEEP_LEN && !isHeadTurn(a)); log.dropped+=before-arrows.length; }
+
+  // 3. Isolated strays → drop (small disconnected blobs).
+  if(arrows.length){ const totalCells=arrows.reduce((s,a)=>s+getArrowCells(a).size,0); const minComp=Math.max(RULES.FRAG_MIN_CELLS,totalCells*0.06);
+    const comps=components(arrows); const keep=new Set(); for(const c of comps) if(c.cells>=minComp) c.arrows.forEach(i=>keep.add(i));
+    if(keep.size&&keep.size<arrows.length){ log.strays=arrows.length-keep.size; arrows=arrows.filter((_,i)=>keep.has(i)); }
+  }
+
+  // 4. CROP tight to the arrows (kills border emptiness; solvability preserved). Skipped when
+  //    opts.crop===false — the interactive editor wants to KEEP the grid and FILL it, not shrink it.
+  if(arrows.length && opts.crop!==false){ let mnX=Infinity,mnY=Infinity,mxX=-Infinity,mxY=-Infinity;
+    for(const a of arrows) for(const p of a.points){ mnX=Math.min(mnX,p[0]);mnY=Math.min(mnY,p[1]);mxX=Math.max(mxX,p[0]);mxY=Math.max(mxY,p[1]); }
+    if(mnX>0||mnY>0||mxX<gw-1||mxY<gh-1){ log.cropped=true; arrows=arrows.map(a=>({id:a.id,points:a.points.map(([x,y])=>[x-mnX,y-mnY])})); gw=mxX-mnX+1; gh=mxY-mnY+1; }
+  }
+  arrows=arrows.map((a,i)=>({id:'a'+String(i+1).padStart(2,'0'),points:a.points}));
+  return { level:{...level,gridW:gw,gridH:gh,arrows}, log };
+}
+
+// ── fill empty space with LONG, TURNING arrows (reverse-construction keeps it solvable) ──
+const DIRS=[[1,0],[-1,0],[0,1],[0,-1]];
+const PERP={ '1,0':[[0,1],[0,-1]], '-1,0':[[0,1],[0,-1]], '0,1':[[1,0],[-1,0]], '0,-1':[[1,0],[-1,0]] };
+function occSet(arrows){ const s=new Set(); for(const a of arrows) for(const k of getArrowCells(a)) s.add(k); return s; }
+// L-shaped fill: a body run along d1 from the anchor, then a head run >=2 along perpendicular d2,
+// with d2's escape ray clear. Prefer these so filled space TURNS (not boring straight lines).
+function tryL(ex,ey,d1,d2,gw,gh,occ){
+  const [ax,ay]=d1,[bx,by]=d2;
+  if(occ.has(K(ex,ey))) return null;
+  let cx=ex,cy=ey,body=0; while(true){ const nx=cx+ax,ny=cy+ay; if(nx<0||ny<0||nx>=gw||ny>=gh||occ.has(K(nx,ny))) break; cx=nx; cy=ny; body++; }
+  if(body<1) return null;                                    // need a body before the turn
+  let hx=cx,hy=cy,head=0; while(true){ const nx=hx+bx,ny=hy+by; if(nx<0||ny<0||nx>=gw||ny>=gh||occ.has(K(nx,ny))) break; hx=nx; hy=ny; head++; }
+  if(head<RULES.MIN_HEAD) return null;                       // head segment >=2 (never a head-turn)
+  if(body+head < RULES.FILL_MIN_LEN) return null;            // long overall
+  let rx=hx+bx,ry=hy+by; while(rx>=0&&ry>=0&&rx<gw&&ry<gh){ if(occ.has(K(rx,ry))) return null; rx+=bx; ry+=by; }
+  return { points:[[ex,ey],[cx,cy],[hx,hy]] };
+}
+function shuffled(a){ a=a.slice(); for(let i=a.length-1;i>0;i--){ const j=Math.floor(Math.random()*(i+1)); [a[i],a[j]]=[a[j],a[i]]; } return a; }
+// A self-avoiding orthogonal WALK: 2–4 segments, each PERPENDICULAR to the previous (so every
+// segment is a TURN), each a RANDOM length. The head segment is ≥2 with a clear escape ray. This is
+// how the "hard points" the trace couldn't read get filled — with zigzag arrows that turn different
+// ways at different lengths, never a boring straight run.
+function tryWalk(sx,sy,gw,gh,occ,requireRay=true,segCap=5){
+  for(let attempt=0; attempt<16; attempt++){
+    const used=new Set([K(sx,sy)]); const pts=[[sx,sy]]; let x=sx,y=sy,prev=null;
+    const nseg=2+Math.floor(Math.random()*3);            // 2..4 segments = 1..3 turns
+    let good=true;
+    for(let s=0;s<nseg;s++){
+      const isHead=(s===nseg-1);
+      const cand=prev ? DIRS.filter(d=>d[0]*prev[0]+d[1]*prev[1]===0) : DIRS;  // perpendicular ⇒ a turn
+      let stepped=false;
+      for(const d of shuffled(cand)){
+        let maxStep=0,cx=x,cy=y;
+        while(true){ const nx=cx+d[0],ny=cy+d[1],k=K(nx,ny); if(nx<0||ny<0||nx>=gw||ny>=gh||occ.has(k)||used.has(k)) break; cx=nx;cy=ny;maxStep++; }
+        const minStep=isHead?RULES.MIN_HEAD:1;
+        if(maxStep<minStep) continue;
+        const cap=Math.min(maxStep, isHead?Math.min(4,segCap):segCap);
+        const len=minStep+Math.floor(Math.random()*(cap-minStep+1));     // random length ⇒ variety
+        let ex=x,ey=y; for(let i=0;i<len;i++){ ex+=d[0]; ey+=d[1]; }
+        // requireRay: head's escape ray must be clear NOW (immediately escapable). When false (pocket
+        // pass) we skip it and let the caller's solvable() gate decide — the arrow escapes LATER.
+        if(isHead && requireRay){ let rx=ex+d[0],ry=ey+d[1],clear=true; while(rx>=0&&ry>=0&&rx<gw&&ry<gh){ const rk=K(rx,ry); if(occ.has(rk)||used.has(rk)){clear=false;break;} rx+=d[0];ry+=d[1]; } if(!clear) continue; }
+        let mx=x,my=y; for(let i=0;i<len;i++){ mx+=d[0]; my+=d[1]; used.add(K(mx,my)); }
+        pts.push([ex,ey]); x=ex; y=ey; prev=d; stepped=true; break;
+      }
+      if(!stepped){ good=false; break; }
+    }
+    if(good && pts.length>=3 && totalLen(pts)>=RULES.FILL_MIN_LEN) return { points:pts };
+  }
+  return null;
+}
+export function fillEmptiness(level, target=RULES.FILL_TARGET){
+  let {gridW:gw,gridH:gh}=level; let arrows=level.arrows.map(a=>({id:a.id,points:a.points.map(p=>[...p])}));
+  let occ=occSet(arrows); const total=gw*gh; let added=0;
+  const order=[]; for(let y=0;y<gh;y++) for(let x=0;x<gw;x++) order.push([x,y]);
+  const pass=(requireRay)=>{ let tries=0, maxTries=total*(requireRay?10:12);
+    // pocket pass builds SHORT contained arrows (segCap 2) so they stay inside the empty region and
+    // don't cross into other arrows' escape paths; the open pass can run long zigzags.
+    const segCap=requireRay?5:3;
+    while(occ.size/total < target && tries<maxTries){ tries++;
+      const [ex,ey]=order[(tries*97)%order.length]; if(occ.has(K(ex,ey))) continue;
+      let cand=tryWalk(ex,ey,gw,gh,occ,requireRay,segCap);
+      if(!cand && requireRay){ let best=null; for(const d1 of DIRS) for(const d2 of PERP[d1.join(',')]){ const c=tryL(ex,ey,d1,d2,gw,gh,occ); if(c&&(!best||totalLen(c.points)>totalLen(best.points))) best=c; } cand=best; }
+      if(cand){ const arrow={id:'f'+added,points:cand.points}; const trial=[...arrows,arrow];
+        if(overlapFree(trial) && trial.every(a=>isSimple(a.points)) && !selfBlocks(arrow,gw,gh) && solvable(trial,gw,gh)){ arrows=trial; for(const k of getArrowCells(arrow)) occ.add(k); added++; }
+      }
+    }
+  };
+  pass(true);    // 1) immediately-escapable zigzags — fills open regions fast
+  pass(false);   // 2) ENCLOSED POCKETS — arrow escapes later; the solvable() gate above keeps it valid
+  arrows=arrows.map((a,i)=>({id:'a'+String(i+1).padStart(2,'0'),points:a.points}));
+  return { level:{...level,gridW:gw,gridH:gh,arrows}, added };
+}
+
+// ── direction rebalance ──
+// autoFix deletes short stubs (often the minority-direction arrows), which can push one escape
+// direction over MAX_DIR_SHARE ("too same-way"). Fix WITHOUT losing arrows: REVERSE arrows whose head
+// points the dominant way (flip 180°) wherever the reversed arrow is still a proper, solvable arrow.
+// Same cells → overlap stays clean; we re-check self-block, head-turn and full solvability each flip.
+export function rebalanceDirections(level){
+  const {gridW:gw,gridH:gh}=level;
+  let arrows=level.arrows.map(a=>({id:a.id,points:a.points.map(p=>[...p])}));
+  const counts=()=>{ const d={U:0,D:0,L:0,R:0}; for(const a of arrows) d[dirOf(a)]++; return d; };
+  const share=(d)=>Math.max(...Object.values(d))/(arrows.length||1);
+  let guard=0, cap=arrows.length*2;
+  while(share(counts())>RULES.MAX_DIR_SHARE && guard++<cap){
+    const d=counts(); const dom=Object.keys(d).reduce((a,b)=>d[a]>=d[b]?a:b);
+    let flipped=false;
+    for(let i=0;i<arrows.length;i++){ const a=arrows[i]; if(dirOf(a)!==dom) continue;
+      const rp=a.points.slice().reverse();
+      if(dirOf({points:rp})===dom) continue;                 // symmetric — reversal wouldn't change dir
+      if(isHeadTurn({points:rp})||selfBlocks({points:rp},gw,gh)||!isSimple(rp)) continue;
+      const trial=arrows.map((x,j)=>j===i?{id:x.id,points:rp}:x);
+      if(!solvable(trial,gw,gh)) continue;
+      arrows=trial; flipped=true; break;
+    }
+    if(!flipped) break;                                       // no safe flip left — accept best effort
+  }
+  return {...level,arrows};
+}
+
+// ── metrics ──
+export function stats(level){ const {gridW:gw,gridH:gh,arrows}=level; const dirs={U:0,D:0,L:0,R:0}; let turns=0,occ=0;
+  const rowHit=new Array(gh).fill(false),colHit=new Array(gw).fill(false);
+  for(const a of arrows){ dirs[dirOf(a)]++; if(hasTurn(a.points))turns++; for(const k of getArrowCells(a)){ occ++; const [x,y]=k.split(',').map(Number); if(y>=0&&y<gh)rowHit[y]=true; if(x>=0&&x<gw)colHit[x]=true; } }
+  const n=arrows.length||1;
+  return { arrows:arrows.length, grid:`${gw}x${gh}`, maxDirShare:+(Math.max(...Object.values(dirs))/n).toFixed(2),
+    turnShare:+(turns/n).toFixed(2), fill:+(occ/(gw*gh)).toFixed(2),
+    emptyRows:+(rowHit.filter(v=>!v).length/gh).toFixed(2), emptyCols:+(colHit.filter(v=>!v).length/gw).toFixed(2),
+    oneCell:arrows.filter(isOneCell).length, headTurns:arrows.filter(isHeadTurn).length,
+    shortArrows:arrows.filter(a=>totalLen(a.points)<RULES.MIN_KEEP_LEN).length,
+    minLen:arrows.length?Math.min(...arrows.map(a=>totalLen(a.points))):0,
+    avgLen:arrows.length?+(arrows.reduce((s,a)=>s+totalLen(a.points),0)/arrows.length).toFixed(1):0 };
+}
+
+// ── strict gate ──
+export function assess(level){ const s=stats(level), v=[]; const {gridW:gw,gridH:gh,arrows:A}=level;
+  if(A.length<RULES.MIN_ARROWS) v.push(`too few arrows (${A.length} < ${RULES.MIN_ARROWS})`);
+  if(A.length>RULES.MAX_ARROWS) v.push(`too many arrows (${A.length})`);
+  if(s.headTurns>0) v.push(`${s.headTurns} one-cell head-turn(s) — must be zero`);
+  if(s.shortArrows>0) v.push(`${s.shortArrows} short arrow(s) < ${RULES.MIN_KEEP_LEN} cells — must be deleted + replaced with long ones`);
+  if(s.maxDirShare>RULES.MAX_DIR_SHARE) v.push(`monotone — ${Math.round(s.maxDirShare*100)}% one way (max ${Math.round(RULES.MAX_DIR_SHARE*100)}%)`);
+  if(s.turnShare<RULES.MIN_TURN_SHARE) v.push(`too few turns — ${Math.round(s.turnShare*100)}% bend (min ${Math.round(RULES.MIN_TURN_SHARE*100)}%)`);
+  if(s.fill<RULES.MIN_FILL) v.push(`too empty — ${Math.round(s.fill*100)}% filled (min ${Math.round(RULES.MIN_FILL*100)}%)`);
+  if(s.emptyRows>RULES.MAX_EMPTY_LINE) v.push(`${Math.round(s.emptyRows*100)}% empty rows`);
+  if(s.emptyCols>RULES.MAX_EMPTY_LINE) v.push(`${Math.round(s.emptyCols*100)}% empty cols`);
+  for(const a of A) for(const p of a.points) if(!(p[0]>=0&&p[0]<gw&&p[1]>=0&&p[1]<gh)){ v.push('point out of bounds'); break; }
+  if(!overlapFree(A)) v.push('overlap');
+  if(A.some(a=>selfBlocks(a,gw,gh))) v.push('self-blocking arrow');
+  if(!A.every(a=>isSimple(a.points))) v.push('self-crossing arrow');
+  if(!solvable(A,gw,gh)) v.push('UNSOLVABLE');
+  return { pass:v.length===0, violations:v, stats:s };
+}
+
+export function refine(level, opts={}){
+  // Refill to at least the SOURCE's own density (and never below MIN_GOOD_FILL), capped, so removing
+  // bad arrows never leaves emptiness — even a big cleared region gets repacked with turning arrows.
+  const target = Math.min(RULES.FILL_CAP, Math.max(RULES.MIN_GOOD_FILL, stats(level).fill));
+  const f1=autoFix(level, opts); const f2=fillEmptiness(f1.level, target);
+  const f3=rebalanceDirections(f2.level); const a=assess(f3); // rebalanceDirections returns the level directly (not {level})
+  return { level:f3, log:{...f1.log,filled:f2.added,fillTarget:+target.toFixed(2)}, ...a }; }
