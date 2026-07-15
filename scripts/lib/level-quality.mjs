@@ -33,6 +33,8 @@ export const RULES = {
   FILL_MIN_LEN: 4,     // generated fill arrows are LONG (>= this); the walk varies lengths well above it
   MIN_FILL: 0.24,      // reject if still below this after filling (couldn't be made dense enough)
   MAX_DIR_SHARE: 0.50, // most-common escape direction may cover at most this fraction ("different ways")
+  LOCAL_CLUSTER_RADIUS: 5, // arrows within this Chebyshev distance count as "neighbours" for LOCAL variety
+  LOCAL_CLUSTER_MAX: 2, // flip an arrow when ≥ this many neighbours point the SAME way (breaks "all-down" clumps)
   MIN_TURN_SHARE: 0.45,// at least this fraction of arrows must BEND — forces complex turning levels,
                        //   not boring straight parallel runs (good demo levels sit at 0.47-0.69)
   MIN_STRAIGHT_RUN_OK: true, // (marker) straightness is bounded by MIN_TURN_SHARE above
@@ -177,7 +179,12 @@ export function fillEmptiness(level, target=RULES.FILL_TARGET, opts={}){
       let cand=tryWalk(ex,ey,gw,gh,occ,requireRay,segCap);
       if(!cand && requireRay){ let best=null; for(const d1 of DIRS) for(const d2 of PERP[d1.join(',')]){ const c=tryL(ex,ey,d1,d2,gw,gh,occ); if(c&&(!best||totalLen(c.points)>totalLen(best.points))) best=c; } cand=best; }
       if(cand){ const arrow={id:'f'+added,points:cand.points}; const trial=[...arrows,arrow];
-        if(overlapFree(trial) && trial.every(a=>isSimple(a.points)) && !selfBlocks(arrow,gw,gh) && solvable(trial,gw,gh)){ arrows=trial; for(const k of getArrowCells(arrow)) occ.add(k); added++; }
+        // A requireRay arrow was built with a CLEAR escape ray over the current board → it's immediately
+        // escapable, so adding it can never break solvability (remove it first; the rest is unchanged).
+        // Skip the O(arrows²) solvable() check for those — that check was the bottleneck that left big
+        // expanded grids nearly EMPTY (it bailed on the time budget after only a few placements).
+        const safe = overlapFree(trial) && trial.every(a=>isSimple(a.points)) && !selfBlocks(arrow,gw,gh) && (requireRay || solvable(trial,gw,gh));
+        if(safe){ arrows=trial; for(const k of getArrowCells(arrow)) occ.add(k); added++; }
       }
     }
   };
@@ -239,21 +246,42 @@ export function lengthenShort(level){
 export function rebalanceDirections(level){
   const {gridW:gw,gridH:gh}=level;
   let arrows=level.arrows.map(a=>({id:a.id,points:a.points.map(p=>[...p])}));
+  const centroid=(a)=>{ let sx=0,sy=0,n=0; for(const k of getArrowCells(a)){ const [x,y]=k.split(',').map(Number); sx+=x;sy+=y;n++; } return [sx/n,sy/n]; };
+  // Reverse arrow i (down↔up / left↔right — same cells, opposite direction) IF the result is still a
+  // proper solvable arrow. Returns true on success.
+  const flip=(i)=>{ const a=arrows[i], rp=a.points.slice().reverse();
+    if(dirOf({points:rp})===dirOf(a)) return false;          // symmetric — reversal wouldn't change dir
+    if(isHeadTurn({points:rp})||selfBlocks({points:rp},gw,gh)||!isSimple(rp)) return false;
+    const trial=arrows.map((x,j)=>j===i?{id:x.id,points:rp}:x);
+    if(!solvable(trial,gw,gh)) return false;
+    arrows=trial; return true; };
+  // 1) GLOBAL: keep the dominant escape direction under MAX_DIR_SHARE.
   const counts=()=>{ const d={U:0,D:0,L:0,R:0}; for(const a of arrows) d[dirOf(a)]++; return d; };
   const share=(d)=>Math.max(...Object.values(d))/(arrows.length||1);
   let guard=0, cap=arrows.length*2;
   while(share(counts())>RULES.MAX_DIR_SHARE && guard++<cap){
     const d=counts(); const dom=Object.keys(d).reduce((a,b)=>d[a]>=d[b]?a:b);
     let flipped=false;
-    for(let i=0;i<arrows.length;i++){ const a=arrows[i]; if(dirOf(a)!==dom) continue;
-      const rp=a.points.slice().reverse();
-      if(dirOf({points:rp})===dom) continue;                 // symmetric — reversal wouldn't change dir
-      if(isHeadTurn({points:rp})||selfBlocks({points:rp},gw,gh)||!isSimple(rp)) continue;
-      const trial=arrows.map((x,j)=>j===i?{id:x.id,points:rp}:x);
-      if(!solvable(trial,gw,gh)) continue;
-      arrows=trial; flipped=true; break;
+    for(let i=0;i<arrows.length;i++){ if(dirOf(arrows[i])!==dom) continue; if(flip(i)){ flipped=true; break; } }
+    if(!flipped) break;
+  }
+  // 2) LOCAL: break up CLUSTERS of same-direction arrows — the real "looks like they all point down"
+  //    problem. For each arrow, count near neighbours (Chebyshev ≤ RADIUS) pointing the SAME way; if
+  //    there are too many, flip THIS one (never below the global gate — a flip that would re-monotone
+  //    globally is naturally rejected because it just moves the count, and we re-check the global cap).
+  //    Reversal keeps the arrow's cells, so its centroid is stable across flips — compute once.
+  const cents=arrows.map(centroid);   // reversal keeps an arrow's cells → centroid is stable across flips
+  const R=RULES.LOCAL_CLUSTER_RADIUS, MAXSAME=RULES.LOCAL_CLUSTER_MAX;
+  const localSame=(i)=>{ const di=dirOf(arrows[i]); let s=0;
+    for(let j=0;j<arrows.length;j++){ if(j===i) continue; if(Math.abs(cents[i][0]-cents[j][0])<=R && Math.abs(cents[i][1]-cents[j][1])<=R && dirOf(arrows[j])===di) s++; } return s; };
+  for(let pass=0; pass<5; pass++){ let any=false;
+    const order=arrows.map((_,i)=>i).sort((i,j)=>localSame(j)-localSame(i)); // most-clustered first
+    for(const i of order){
+      const s0=localSame(i); if(s0<MAXSAME) continue;
+      const saved=arrows[i].points.map(p=>[...p]);
+      if(flip(i)){ if(localSame(i)>=s0){ arrows=arrows.map((x,j)=>j===i?{id:x.id,points:saved}:x); } else any=true; } // revert if the flip didn't reduce the local clump
     }
-    if(!flipped) break;                                       // no safe flip left — accept best effort
+    if(!any) break;
   }
   return {...level,arrows};
 }
