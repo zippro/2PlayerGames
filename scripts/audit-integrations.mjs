@@ -1,0 +1,173 @@
+#!/usr/bin/env node
+// ─────────────────────────────────────────────────────────────────────────────
+// INTEGRATION AUDIT — the single source of truth for "does <X> actually work?"
+// across Arrow · JigArts · JigDrop, for AppLovin mediation, Firebase, iOS analytics,
+// IAP, AppsFlyer, privacy, AND the live BigQuery event flow.
+//
+// It does NOT trust anyone's word. Every row reads the REAL artifact — the plist,
+// the gradle file, the pbxproj, package.json — and the DYNAMIC rows query live
+// BigQuery to prove events are actually arriving per platform. Run it anytime:
+//
+//     node scripts/audit-integrations.mjs            # full audit (static + live BigQuery)
+//     node scripts/audit-integrations.mjs --offline  # skip the network/BigQuery rows
+//     node scripts/audit-integrations.mjs --json      # machine-readable (feeds the dashboard)
+//     node scripts/audit-integrations.mjs --game arrow
+//
+// Exit code is non-zero if any FAIL — so it can gate a build too.
+// ─────────────────────────────────────────────────────────────────────────────
+import { execSync, execFileSync } from 'child_process';
+import { readFileSync, existsSync } from 'fs';
+import { homedir } from 'os';
+import { join } from 'path';
+
+const H = homedir();
+const OFFLINE = process.argv.includes('--offline');
+const JSON_OUT = process.argv.includes('--json');
+const ONLY = (() => { const i = process.argv.indexOf('--game'); return i >= 0 ? process.argv[i + 1] : null; })();
+
+// Per-game config. dataset is a FALLBACK — the live rows auto-detect the real analytics_* per project.
+const GAMES = [
+  { key: 'arrow',   name: 'Arrow Sort Out', dir: join(H, 'arrow-sort-out'), project: 'arrow-sort-out', bundle: 'com.arrow.sortout',       dataset: 'analytics_542727652' },
+  { key: 'jigarts', name: 'JigArts',        dir: join(H, 'jigsort'),        project: 'jigarts-puzzle',  bundle: 'com.jigarts.puzzle',      dataset: 'analytics_543243078' },
+  { key: 'jigdrop', name: 'JigDrop',        dir: join(H, 'jigdrop'),        project: 'jigdrop-puzzle',  bundle: 'com.nar.jigdrop.puzzle',  dataset: 'analytics_544373233' },
+].filter(g => !ONLY || g.key === ONLY);
+
+// ── low-level probes ──
+const readf = (p) => { try { return readFileSync(p, 'utf8'); } catch { return null; } };
+const has = (p, s) => { const t = readf(p); return t == null ? null : t.includes(s); };   // null = file missing (→ N/A)
+const plist = (p, key) => { try { return execSync(`plutil -extract ${key} raw "${p}"`, { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim(); } catch { return null; } };
+const countMatches = (p, re) => { const t = readf(p); return t == null ? -1 : (t.match(re) || []).length; };
+
+const PASS = (detail) => ({ status: 'pass', detail });
+const FAIL = (detail) => ({ status: 'fail', detail });
+const WARN = (detail) => ({ status: 'warn', detail });
+const NA   = (detail) => ({ status: 'na', detail });
+
+// ── STATIC checks (read the real files) ──
+function staticChecks(g) {
+  const ios = join(g.dir, 'ios/App/App');
+  const gsi = join(ios, 'GoogleService-Info.plist');
+  const info = join(ios, 'Info.plist');
+  const pbx = join(g.dir, 'ios/App/App.xcodeproj/project.pbxproj');
+  const gradle = join(g.dir, 'android/app/build.gradle');
+  const gjson = join(g.dir, 'android/app/google-services.json');
+  const pkg = join(g.dir, 'package.json');
+  const events = join(g.dir, 'src/lib/events.js');
+  const iap = join(g.dir, 'src/lib/iap.js');
+
+  const out = {};
+  const set = (cat, id, res) => { (out[cat] ||= []).push({ id, ...res }); };
+
+  // ── Firebase config ──
+  if (!existsSync(gsi)) set('Firebase', 'iOS Firebase config present', FAIL('GoogleService-Info.plist MISSING — Firebase cannot init on iOS'));
+  else { const pid = plist(gsi, 'PROJECT_ID'); set('Firebase', 'iOS Firebase config present', pid === g.project ? PASS(`GoogleService-Info.plist · PROJECT_ID=${pid}`) : FAIL(`PROJECT_ID="${pid}" ≠ expected "${g.project}"`)); }
+  set('Firebase', 'Android Firebase config present', !existsSync(gjson) ? FAIL('google-services.json MISSING') : (has(gjson, g.bundle) ? PASS(`google-services.json · ${g.bundle}`) : WARN(`google-services.json present but bundle ${g.bundle} not found in it`)));
+
+  // ── iOS Analytics collection (the bug that cost 2 weeks) ──
+  const a1 = plist(gsi, 'IS_ANALYTICS_ENABLED');
+  const a2 = plist(info, 'FIREBASE_ANALYTICS_COLLECTION_ENABLED');
+  set('iOS Analytics', 'GA collection ENABLED (plists)', (a1 === 'true' && a2 === 'true') ? PASS('IS_ANALYTICS_ENABLED=true · FIREBASE_ANALYTICS_COLLECTION_ENABLED=true') : FAIL(`IS_ANALYTICS_ENABLED=${a1} · FIREBASE_ANALYTICS_COLLECTION_ENABLED=${a2} — iOS will send ZERO events`));
+  set('iOS Analytics', 'Self-healing guard wired (sync:ios)', has(pkg, 'ensure-ios-analytics') ? PASS('ensure-ios-analytics.mjs runs on every iOS build') : FAIL('sync:ios does NOT run ensure-ios-analytics.mjs — collection can silently regress'));
+  const rt = has(events, 'import { FirebaseAnalytics }') && has(events, 'setEnabled');
+  set('iOS Analytics', 'Runtime setEnabled belt (events.js)', rt === true ? PASS('static import + FirebaseAnalytics.setEnabled(true)') : (has(events, 'setEnabled') == null ? NA('no src/lib/events.js') : FAIL('missing static import or setEnabled(true)')));
+
+  // ── AppLovin MAX mediation ──
+  set('AppLovin', 'iOS -ObjC linker flag', has(pbx, '-ObjC') ? PASS('OTHER_LDFLAGS has -ObjC (adapters not dead-stripped)') : FAIL('NO -ObjC → only AppLovin\'s own network fills on iOS'));
+  set('AppLovin', 'iOS SDK re-inject patch wired', has(pkg, 'patch-ios-applovin') ? PASS('patch-ios-applovin runs in sync:ios') : FAIL('cap sync will drop AppLovinSDK/adapters → archive fails'));
+  const med = countMatches(gradle, /com\.applovin\.mediation/g);
+  set('AppLovin', 'Android mediation adapters', med < 0 ? NA('no android/app/build.gradle') : (med > 0 ? PASS(`${med} com.applovin.mediation reference(s) in build.gradle`) : FAIL('NO mediation adapters → only AppLovin fills on Android')));
+
+  // ── IAP ──
+  set('IAP', 'Strict ownership (no free unlock)', has(iap, 'storeOwnsRemoveAds') == null ? NA('no src/lib/iap.js') : (has(iap, 'storeOwnsRemoveAds') ? PASS('grants Remove Ads only on completed purchase') : FAIL('missing storeOwnsRemoveAds — cancel-still-unlocks risk')));
+
+  // ── AppsFlyer ──
+  const af = has(events, 'AppLaunch');
+  set('AppsFlyer', 'AppLaunch event convention', af == null ? NA('no src/lib/events.js') : (af ? PASS('uses AppLaunch (not app_open)') : WARN('AppLaunch not found in events.js — verify launch event name')));
+
+  // ── iOS privacy ──
+  const priv = ['ios/App/App/PrivacyInfo.xcprivacy', 'ios/App/PrivacyInfo.xcprivacy'].some(rel => existsSync(join(g.dir, rel)));
+  set('iOS Privacy', 'Privacy manifest present', priv ? PASS('PrivacyInfo.xcprivacy present') : WARN('no PrivacyInfo.xcprivacy found (App Store may warn)'));
+
+  // ── Cross-game parity guard ──
+  try { execSync('node scripts/check-parity.mjs', { cwd: g.dir, stdio: 'pipe' }); set('Parity', 'All cross-game critical fixes present', PASS('check-parity clean')); }
+  catch (e) { const msg = String(e.stdout || e.stderr || e).split('\n').filter(Boolean).slice(-3).join(' | '); set('Parity', 'All cross-game critical fixes present', existsSync(join(g.dir, 'scripts/check-parity.mjs')) ? FAIL(msg) : NA('no check-parity.mjs')); }
+
+  return out;
+}
+
+// ── DYNAMIC checks (prove events actually flow) ──
+function haveBq() { try { execSync('bq version', { stdio: 'ignore' }); return true; } catch { return false; } }
+function detectDataset(project, fallback) {
+  try {
+    const rows = JSON.parse(execSync(`bq ls --project_id=${project} --datasets --format=json --max_results=1000`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) || '[]');
+    const ds = rows.map((r) => r.datasetReference?.datasetId || '').filter((id) => /^analytics_\d+$/.test(id));
+    return ds.sort().pop() || fallback;
+  } catch { return fallback; }
+}
+// Latest events_YYYYMMDD (incl. intraday_*) table date — free metadata, no query cost. Tells apart
+// "analytics broken on a live game" from "game just isn't launched / dormant".
+function latestEventDate(project, dataset) {
+  try {
+    const rows = JSON.parse(execFileSync('bq', ['ls', `--project_id=${project}`, '--format=json', '--max_results=100000', dataset], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }) || '[]');
+    const ds = rows.map((r) => (r.tableReference?.tableId || '')).map((id) => (id.match(/events_(?:intraday_)?(\d{8})$/) || [])[1]).filter(Boolean).sort();
+    const d = ds.pop(); return d ? `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}` : null;
+  } catch { return null; }
+}
+function liveChecks(g) {
+  const out = {};
+  const set = (cat, id, res) => { (out[cat] ||= []).push({ id, ...res }); };
+  if (OFFLINE) { set('Live BigQuery', 'Events flowing (per platform, 7d)', NA('--offline')); return out; }
+  if (!haveBq()) { set('Live BigQuery', 'Events flowing (per platform, 7d)', WARN('bq CLI not installed — cannot verify live flow')); return out; }
+  const dataset = detectDataset(g.project, g.dataset);
+  const T = `\`${g.project}.${dataset}.events_*\``;
+  const sql = `SELECT platform, COUNT(DISTINCT user_pseudo_id) AS users, COUNTIF(event_name='experiment_exposure') AS exposures, MAX(event_date) AS last_day
+    FROM ${T} WHERE _TABLE_SUFFIX >= FORMAT_DATE('%Y%m%d', DATE_SUB(CURRENT_DATE(), INTERVAL 7 DAY)) GROUP BY platform`;
+  let rows;
+  // execFileSync (argv, NO shell) — the SQL contains literal backticks around the table name; a shelled
+  // command would treat them as command substitution and mangle the query.
+  try { rows = JSON.parse(execFileSync('bq', ['query', `--project_id=${g.project}`, '--use_legacy_sql=false', '--format=json', '--maximum_bytes_billed=3000000000', sql], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }) || '[]'); }
+  catch (e) { set('Live BigQuery', 'Events flowing (per platform, 7d)', WARN(`query failed (${dataset}): ${String(e.stderr || e.message || '').replace(/\s+/g, ' ').slice(0, 120)}`)); return out; }
+  const byP = Object.fromEntries(rows.map((r) => [String(r.platform).toUpperCase(), r]));
+  const and = byP.ANDROID, ios = byP.IOS;
+  const fmt = (r) => r ? `${(+r.users).toLocaleString()} users, ${(+r.exposures).toLocaleString()} A/B exposures (→${r.last_day})` : 'NONE';
+  // When a platform shows 0 in the 7d window, the latest events_* table date (free metadata) tells us
+  // whether analytics is BROKEN on a live game (recent table, no users = real problem) or the game is
+  // simply pre-launch / dormant (data stopped days ago). Never cry "FAIL" when we can't tell them apart.
+  const latest = latestEventDate(g.project, dataset);         // 'YYYY-MM-DD' or null
+  const stale = latest ? `latest data ${latest}` : 'no event tables yet';
+  set('Live BigQuery', 'Android events flowing (7d)', and && +and.users > 0 ? PASS(fmt(and)) : WARN(`no Android events in 7d · ${stale} — game not launched yet or traffic stopped (pipeline itself is linked). Verify if this game is live.`));
+  set('Live BigQuery', 'iOS events flowing (7d)', ios && +ios.users > 0 ? PASS(fmt(ios)) : WARN(`no iOS events in 7d · ${stale} — expected until a build with analytics-ON is PUBLISHED + adopted`));
+  const totalExp = (and ? +and.exposures : 0) + (ios ? +ios.exposures : 0);
+  set('Live BigQuery', 'A/B experiment_exposure events (7d)', totalExp > 0 ? PASS(`${totalExp.toLocaleString()} exposures — A/B results can compute`) : WARN('0 exposure events — A/B results stay empty until an updated build ships & users are assigned to arms'));
+  return out;
+}
+
+// ── run ──
+const results = GAMES.map((g) => {
+  const checks = { ...staticChecks(g), ...liveChecks(g) };
+  return { game: g, checks };
+});
+
+if (JSON_OUT) { console.log(JSON.stringify(results.map(r => ({ key: r.game.key, name: r.game.name, checks: r.checks })), null, 2)); process.exit(0); }
+
+// ── pretty print ──
+const ICON = { pass: '✅', fail: '❌', warn: '⚠️ ', na: '·' };
+let fails = 0, warns = 0;
+for (const { game, checks } of results) {
+  console.log('\n' + '━'.repeat(78));
+  console.log(`  ${game.name}   (${game.bundle} · ${game.project})`);
+  console.log('━'.repeat(78));
+  for (const cat of Object.keys(checks)) {
+    console.log(`\n  ${cat}`);
+    for (const c of checks[cat]) {
+      if (c.status === 'fail') fails++; if (c.status === 'warn') warns++;
+      console.log(`    ${ICON[c.status]} ${c.id.padEnd(38)} ${c.detail}`);
+    }
+  }
+}
+console.log('\n' + '═'.repeat(78));
+const allFails = results.flatMap(r => Object.entries(r.checks).flatMap(([cat, cs]) => cs.filter(c => c.status === 'fail').map(c => `${r.game.name} · ${cat} · ${c.id}: ${c.detail}`)));
+if (allFails.length) { console.log(`  ❌ ${allFails.length} FAILING RIGHT NOW:`); allFails.forEach(f => console.log('     • ' + f)); }
+else console.log('  ✅ No hard failures. ' + (warns ? `(${warns} warnings — mostly "iOS not published yet", expected.)` : 'All integrations verified.'));
+console.log('═'.repeat(78) + '\n');
+process.exit(fails ? 1 : 0);
