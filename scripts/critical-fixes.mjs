@@ -105,4 +105,14 @@ export const FIXES = [
     mustContain: 'SKAdNetworkItems',
     why: 'SKAdNetworkItems must be present (AppLovin publishes the full list, ~150 ids) — without them iOS 14+ ad attribution is blind for every mediated network.',
   },
+  {
+    // 2026-07-16 JigArts: the pack-1 OTA refresh handler applied the RAW CDN level, bypassing the
+    // Level-Lab layer — level 1 rendered the player's dealt picture, then flipped to the default a
+    // beat later ("shows one image, then changes to the puppy") and re-broke the no-repeat guarantee.
+    id: 'jigsort-pack1-update-through-lab',
+    file: 'src/components/games/JigSort.jsx',
+    mustContain: 'const fresh = peekLevel(idx)',
+    mustNotContain: 'const fresh = levels[idx % PACK_SIZE]',
+    why: 'EVERY level the game shows must resolve through getLevel/peekLevel (the Level-Lab experiment layer). Applying raw pack data (e.g. in the onPack1Update OTA handler) swaps a dealt picture back to the default mid-play and can repeat a picture the player already saw.',
+  },
 ];
