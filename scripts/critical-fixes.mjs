@@ -37,6 +37,12 @@ export const FIXES = [
     why: 'STATIC import of the analytics plugin — a dynamic import() can silently fail to resolve in the iOS WebView, killing all iOS analytics + A/B exposure.',
   },
   {
+    id: 'ios-analytics-collection-guard',
+    file: 'package.json',
+    mustContain: 'ensure-ios-analytics',
+    why: "sync:ios must run ensure-ios-analytics.mjs — it FORCES IS_ANALYTICS_ENABLED (GoogleService-Info.plist) + FIREBASE_ANALYTICS_COLLECTION_ENABLED (Info.plist) to true on every iOS build (self-healing, survives cap sync) and hard-fails if the config is missing. Arrow shipped 1.6.9–1.6.11 with GA off at registration → ZERO iOS analytics/A-B for weeks; JigDrop's plist was found off too. This build-time guard makes that class of bug unshippable.",
+  },
+  {
     id: 'iap-strict-ownership',
     file: 'src/lib/iap.js',
     mustContain: 'storeOwnsRemoveAds',
