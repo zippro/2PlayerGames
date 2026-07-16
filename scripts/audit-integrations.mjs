@@ -59,10 +59,13 @@ function staticChecks(g) {
   const out = {};
   const set = (cat, id, res) => { (out[cat] ||= []).push({ id, ...res }); };
 
-  // ── Firebase config ──
+  // ── Firebase config ── (a scaffold PLACEHOLDER — contains REPLACE_ME — is never valid)
   if (!existsSync(gsi)) set('Firebase', 'iOS Firebase config present', FAIL('GoogleService-Info.plist MISSING — Firebase cannot init on iOS'));
+  else if (has(gsi, 'REPLACE_ME')) set('Firebase', 'iOS Firebase config present', FAIL('still the scaffold PLACEHOLDER — download the real GoogleService-Info.plist (Firebase console → iOS app)'));
   else { const pid = plist(gsi, 'PROJECT_ID'); set('Firebase', 'iOS Firebase config present', pid === g.project ? PASS(`GoogleService-Info.plist · PROJECT_ID=${pid}`) : FAIL(`PROJECT_ID="${pid}" ≠ expected "${g.project}"`)); }
-  set('Firebase', 'Android Firebase config present', !existsSync(gjson) ? FAIL('google-services.json MISSING') : (has(gjson, g.bundle) ? PASS(`google-services.json · ${g.bundle}`) : WARN(`google-services.json present but bundle ${g.bundle} not found in it`)));
+  set('Firebase', 'Android Firebase config present', !existsSync(gjson) ? FAIL('google-services.json MISSING')
+    : has(gjson, 'REPLACE_ME') ? FAIL('still the scaffold PLACEHOLDER — download the real google-services.json (Firebase console → Android app)')
+    : has(gjson, g.bundle) ? PASS(`google-services.json · ${g.bundle}`) : WARN(`google-services.json present but bundle ${g.bundle} not found in it`));
 
   // ── iOS Analytics collection (the bug that cost 2 weeks) ──
   const a1 = plist(gsi, 'IS_ANALYTICS_ENABLED');
