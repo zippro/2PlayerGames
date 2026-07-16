@@ -19,18 +19,19 @@ import { execSync, execFileSync } from 'child_process';
 import { readFileSync, existsSync } from 'fs';
 import { homedir } from 'os';
 import { join } from 'path';
+import { GAMES as REGISTRY } from '../games.mjs';   // the ONE source of truth (identity per game)
 
 const H = homedir();
 const OFFLINE = process.argv.includes('--offline');
 const JSON_OUT = process.argv.includes('--json');
 const ONLY = (() => { const i = process.argv.indexOf('--game'); return i >= 0 ? process.argv[i + 1] : null; })();
 
-// Per-game config. dataset is a FALLBACK — the live rows auto-detect the real analytics_* per project.
-const GAMES = [
-  { key: 'arrow',   name: 'Arrow Sort Out', dir: join(H, 'arrow-sort-out'), project: 'arrow-sort-out', bundle: 'com.arrow.sortout',       dataset: 'analytics_542727652' },
-  { key: 'jigarts', name: 'JigArts',        dir: join(H, 'jigsort'),        project: 'jigarts-puzzle',  bundle: 'com.jigarts.puzzle',      dataset: 'analytics_543243078' },
-  { key: 'jigdrop', name: 'JigDrop',        dir: join(H, 'jigdrop'),        project: 'jigdrop-puzzle',  bundle: 'com.nar.jigdrop.puzzle',  dataset: 'analytics_544373233' },
-].filter(g => !ONLY || g.key === ONLY);
+// Project the registry into the shape the checks use. Adding a game to games.mjs makes it audited here
+// automatically — no edit to this file.
+const GAMES = REGISTRY.filter((g) => !ONLY || g.key === ONLY).map((g) => ({
+  key: g.key, name: g.name, dir: join(H, g.dir), project: g.firebaseProject,
+  bundle: g.bundle.android, bundleIos: g.bundle.ios, dataset: g.bqDataset, live: g.live || {},
+}));
 
 // ── low-level probes ──
 const readf = (p) => { try { return readFileSync(p, 'utf8'); } catch { return null; } };
@@ -135,8 +136,12 @@ function liveChecks(g) {
   // simply pre-launch / dormant (data stopped days ago). Never cry "FAIL" when we can't tell them apart.
   const latest = latestEventDate(g.project, dataset);         // 'YYYY-MM-DD' or null
   const stale = latest ? `latest data ${latest}` : 'no event tables yet';
-  set('Live BigQuery', 'Android events flowing (7d)', and && +and.users > 0 ? PASS(fmt(and)) : WARN(`no Android events in 7d · ${stale} — game not launched yet or traffic stopped (pipeline itself is linked). Verify if this game is live.`));
-  set('Live BigQuery', 'iOS events flowing (7d)', ios && +ios.users > 0 ? PASS(fmt(ios)) : WARN(`no iOS events in 7d · ${stale} — expected until a build with analytics-ON is PUBLISHED + adopted`));
+  // A registry `live:true` platform with no events is a REAL failure (broken analytics on a shipped game);
+  // a `live:false` one is just "not launched yet" — expected silence, not an alarm.
+  const andDead = g.live.android ? FAIL(`LIVE on Android but NO events in 7d · ${stale} — analytics is broken (was flowing? a build regressed it). Investigate now.`) : WARN(`no Android events in 7d · ${stale} — pre-launch (games.mjs live.android=false); pipeline is linked & fine.`);
+  const iosDead = g.live.ios ? FAIL(`LIVE on iOS but NO events in 7d · ${stale} — analytics broken on the shipped build.`) : WARN(`no iOS events in 7d · ${stale} — expected until an analytics-ON build is PUBLISHED + adopted (games.mjs live.ios=false).`);
+  set('Live BigQuery', 'Android events flowing (7d)', and && +and.users > 0 ? PASS(fmt(and)) : andDead);
+  set('Live BigQuery', 'iOS events flowing (7d)', ios && +ios.users > 0 ? PASS(fmt(ios)) : iosDead);
   const totalExp = (and ? +and.exposures : 0) + (ios ? +ios.exposures : 0);
   set('Live BigQuery', 'A/B experiment_exposure events (7d)', totalExp > 0 ? PASS(`${totalExp.toLocaleString()} exposures — A/B results can compute`) : WARN('0 exposure events — A/B results stay empty until an updated build ships & users are assigned to arms'));
   return out;
