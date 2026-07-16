@@ -1,0 +1,108 @@
+/**
+ * CENTRAL registry of cross-game critical fixes (Arrow · JigArts · JigDrop share a lineage — the
+ * clones drift and fixes made in one silently go missing in another: "we fixed sound-on-resume in
+ * Arrow but it broke in JigArts"). Each game's prebuild `check-parity.mjs` reads THIS list and
+ * hard-fails the build if its code no longer contains the fix's marker. One source of truth.
+ *
+ * ★ ADDING A CROSS-GAME FIX: add ONE row here. Every game's next build then verifies it automatically
+ *   — you never have to remember to port it to the other games or worry it regressed.
+ *
+ * Each row: { id, file (repo-relative), mustContain (literal substring that proves the fix is in),
+ *             why }. A fix whose `file` doesn't exist in a given game is treated as N/A (skipped),
+ *   so game-specific files are safe to list.
+ */
+export const FIXES = [
+  {
+    id: 'sound-resume-any-non-running',
+    file: 'src/lib/sounds.js',
+    mustContain: "!== 'running'",
+    why: "AudioContext must resume on ANY non-running state (incl. iOS 'interrupted' after a fullscreen ad / app-switch), not just 'suspended' — else all sound stays dead until an app restart.",
+  },
+  {
+    id: 'sound-revive-on-return',
+    file: 'src/lib/sounds.js',
+    mustContain: 'visibilitychange',
+    why: 'Revive the audio context on visibility/focus return (after ads / app-switch); a bare resume() often needs a real gesture, so listen for it.',
+  },
+  {
+    id: 'analytics-force-enable',
+    file: 'src/lib/events.js',
+    mustContain: 'setEnabled',
+    why: 'Runtime FirebaseAnalytics.setEnabled(true) — highest-precedence guarantee against the IS_ANALYTICS_ENABLED=false class of bug that gave us ZERO iOS analytics for weeks.',
+  },
+  {
+    id: 'analytics-static-import',
+    file: 'src/lib/events.js',
+    mustContain: 'import { FirebaseAnalytics }',
+    why: 'STATIC import of the analytics plugin — a dynamic import() can silently fail to resolve in the iOS WebView, killing all iOS analytics + A/B exposure.',
+  },
+  {
+    id: 'iap-strict-ownership',
+    file: 'src/lib/iap.js',
+    mustContain: 'storeOwnsRemoveAds',
+    why: 'Remove Ads must count only completed (approved/finished) transactions — never grant when the payment sheet merely opens (the "cancel → ads still removed for free" bug).',
+  },
+
+  // ── AppLovin MAX mediation (iOS + Android) ──
+  {
+    id: 'ios-objc-mediation-linker',
+    file: 'ios/App/App.xcodeproj/project.pbxproj',
+    mustContain: '-ObjC',
+    why: 'iOS OTHER_LDFLAGS must include -ObjC or the AppLovin mediation adapter classes (Google/Meta/Mintegral/Pangle/Unity/Vungle/IronSource) are dead-stripped → only AppLovin\'s own network fills ("only AppLovin shows ads on iOS").',
+  },
+  {
+    id: 'applovin-ios-patch-wired',
+    file: 'package.json',
+    mustContain: 'patch-ios-applovin',
+    why: 'cap sync REGENERATES the cordova AppLovin Package.swift and drops the SDK + 7 mediation adapters — patch-ios-applovin.mjs must run in sync:ios to re-inject them, else the archive fails "Missing package product AppLovinSDK".',
+  },
+  {
+    id: 'android-applovin-mediation',
+    file: 'android/app/build.gradle',
+    mustContain: 'com.applovin.mediation',
+    why: 'Android must declare the AppLovin mediation network adapters in build.gradle so all networks fill, not just AppLovin.',
+  },
+
+  // ── AppsFlyer attribution / native plugin loading ──
+  {
+    id: 'android-plugin-load-patch',
+    file: 'scripts/build-aab.mjs',
+    mustContain: 'patch-android-platforms',
+    why: 'The AAB build must run patch-android-platforms.mjs — it strips the dangling capacitor.plugins.json entry (left by the ATT strip) that otherwise aborts ALL native plugin loading → AppsFlyer/Firebase/notifications silently dead → ZERO install attribution.',
+  },
+  {
+    id: 'appsflyer-applaunch-event',
+    file: 'src/lib/events.js',
+    mustContain: 'AppLaunch',
+    why: "Launch event must be the Narcade-standard 'AppLaunch' (not app_open) and fire AFTER AppsFlyer.initSDK — custom events before initSDK are dropped, breaking attribution/retention lineup across Narcade titles.",
+  },
+  {
+    // THE 2026-07 JigArts iOS incident: three builds shipped with zero AppsFlyer events because the
+    // initSDK field was spelled `appId` (lowercase d). The plugin's iOS native guard reads EXACTLY
+    // "appID" — anything else logs "appID is missing", start() never runs, ZERO iOS attribution.
+    // Invisible on Android (which uses the package name), so it survives every Android test.
+    id: 'appsflyer-ios-appID-capital',
+    file: 'src/lib/mobile.js',
+    mustContain: 'appID:',
+    mustNotContain: "appId: cfg('ios_app_id')",
+    why: "AppsFlyer initSDK MUST pass the App Store id as `appID` (capital ID) — the `appId` typo silently kills ALL iOS AppsFlyer events while Android keeps working. Cost: 3 rebuilt iOS binaries (JigArts 2.1.12 b42/44/45).",
+  },
+  {
+    id: 'ios-admob-app-id',
+    file: 'ios/App/App/Info.plist',
+    mustContain: 'GADApplicationIdentifier',
+    why: 'iOS Info.plist must carry the AdMob app id (GADApplicationIdentifier) or Google mediation fails and can crash on launch. Note: the iOS AdMob id is DIFFERENT from the Android one (~suffix differs).',
+  },
+  {
+    id: 'ios-att-usage-description',
+    file: 'ios/App/App/Info.plist',
+    mustContain: 'NSUserTrackingUsageDescription',
+    why: 'ATT usage string must exist in Info.plist — without it the tracking prompt never shows, IDFA stays zeroed, and App Review rejects the binary.',
+  },
+  {
+    id: 'ios-skadnetwork-ids',
+    file: 'ios/App/App/Info.plist',
+    mustContain: 'SKAdNetworkItems',
+    why: 'SKAdNetworkItems must be present (AppLovin publishes the full list, ~150 ids) — without them iOS 14+ ad attribution is blind for every mediated network.',
+  },
+];
