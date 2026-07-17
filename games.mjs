@@ -54,6 +54,17 @@ export const GAMES = [
     rcPrefix: 'jigdrop',
     live: { android: false, ios: false },  // pre-launch (only dev-test events so far)
   },
+  {
+    key: 'takemeout',
+    name: "Take Me Out",
+    dir: 'takemeout',
+    bundle: { android: 'com.nar.takemeout', ios: 'com.nar.takemeout' },
+    firebaseProject: 'takemeout-puzzle',
+    bqDataset: '',
+    adminSlug: 'takemeout',
+    rcPrefix: 'takemeout',
+    live: { android: false, ios: false },
+  },
 ];
 
 export const game = (key) => GAMES.find((g) => g.key === key) || null;

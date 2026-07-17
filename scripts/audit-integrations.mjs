@@ -156,7 +156,12 @@ const results = GAMES.map((g) => {
   return { game: g, checks };
 });
 
-if (JSON_OUT) { console.log(JSON.stringify(results.map(r => ({ key: r.game.key, name: r.game.name, checks: r.checks })), null, 2)); process.exit(0); }
+if (JSON_OUT) {
+  // Snapshot the admin's per-game "Setup & Health" page reads (it can't run the local file checks itself).
+  // Refresh it with:  node scripts/audit-integrations.mjs --json > ~/arrowadmin/admin/audit.json  &&  push
+  const out = { generatedAt: new Date().toISOString(), games: results.map((r) => ({ key: r.game.key, name: r.game.name, bundle: r.game.bundle, project: r.game.project, live: r.game.live, checks: r.checks })) };
+  console.log(JSON.stringify(out, null, 2)); process.exit(0);
+}
 
 // ── pretty print ──
 const ICON = { pass: '✅', fail: '❌', warn: '⚠️ ', na: '·' };
