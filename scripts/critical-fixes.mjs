@@ -112,6 +112,12 @@ export const FIXES = [
     why: 'SKAdNetworkItems must be present (AppLovin publishes the full list, ~150 ids) — without them iOS 14+ ad attribution is blind for every mediated network.',
   },
   {
+    id: 'render-crash-boundary',
+    file: 'src/main.jsx',
+    mustContain: 'ErrorBoundary',
+    why: "Every game mounts an ErrorBoundary at the root — a render/lifecycle crash otherwise blanks/freezes the screen with no trace (Arrow's S24 black-screen; a JigArts user's first launch frozen 'at loading' 2026-07-17). The boundary shows a restart card + reports app_crash.",
+  },
+  {
     // 2026-07-16 JigArts: the pack-1 OTA refresh handler applied the RAW CDN level, bypassing the
     // Level-Lab layer — level 1 rendered the player's dealt picture, then flipped to the default a
     // beat later ("shows one image, then changes to the puppy") and re-broke the no-repeat guarantee.
