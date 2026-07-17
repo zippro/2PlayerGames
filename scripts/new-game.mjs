@@ -19,19 +19,57 @@ import { execSync, execFileSync } from 'child_process';
 import { readFileSync, writeFileSync, existsSync, renameSync, readdirSync, statSync } from 'fs';
 import { homedir } from 'os';
 import { join, dirname } from 'path';
+import { fileURLToPath } from 'url';
 import { GAMES, game } from '../games.mjs';
 
 const H = homedir();
 const args = process.argv.slice(2);
-const KEY = args.find((a) => !a.startsWith('--'));
 const GO = args.includes('--go');
-const FROM = (() => { const i = args.indexOf('--from'); return i >= 0 ? args[i + 1] : 'arrow'; })();
+const flag = (name) => { const i = args.indexOf('--' + name); return i >= 0 ? args[i + 1] : null; };
+const KEY = args.find((a) => !a.startsWith('--')) || flag('key');
+const FROM = flag('from') || 'arrow';
 
 function die(m) { console.error('\n✗ ' + m + '\n'); process.exit(1); }
-if (!KEY) die('usage: node scripts/new-game.mjs <key> [--go] [--from <templateKey>]   (key must exist in games.mjs)');
-const G = game(KEY); if (!G) die(`"${KEY}" is not in games.mjs — add its registry entry first (see NEW-GAME.md step 0).`);
+if (!KEY) die('usage: node scripts/new-game.mjs <key> [--go] [--from <templateKey>]\n   or (register + scaffold in one step):\n   node scripts/new-game.mjs --key <key> --name "<Name>" --bundle com.nar.<key> [--project <fbproject>] [--go]');
+
+// If the key isn't in the registry yet, allow inline identity (--name/--bundle) to REGISTER it here first,
+// so a UI/one-liner can create a game without hand-editing games.mjs. Otherwise, require an existing entry.
+let G = game(KEY);
+if (!G) {
+  const name = flag('name');
+  const bundle = flag('bundle');
+  if (!name || !bundle) die(`"${KEY}" is not in games.mjs. Add its entry (NEW-GAME.md step 0), or pass --name and --bundle to register it now.`);
+  if (!/^[a-z][a-z0-9]*$/.test(KEY)) die(`key "${KEY}" must be lowercase letters/digits (start with a letter) — it's used as a folder + code id.`);
+  if (!/^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/.test(bundle)) die(`bundle "${bundle}" is not a valid reverse-DNS id (e.g. com.nar.${KEY}).`);
+  const entry = {
+    key: KEY, name, dir: flag('dir') || KEY,
+    bundle: { android: bundle, ios: flag('iosBundle') || bundle },
+    firebaseProject: flag('project') || `${KEY}-puzzle`,
+    bqDataset: '', adminSlug: flag('slug') || KEY, rcPrefix: flag('rc') || KEY,
+    live: { android: false, ios: false },
+  };
+  G = entry;
+  if (GO) { registerGame(entry); console.log(`▶ Registered "${KEY}" in games.mjs`); }   // dry-run never mutates the registry
+  else console.log(`(dry run — would register "${KEY}" in games.mjs)`);
+}
 const T = game(FROM); if (!T) die(`template "${FROM}" is not in games.mjs`);
 if (KEY === FROM) die('a game cannot be its own template');
+
+// Append a new entry to the GAMES array in games.mjs, safely (back up → write → re-parse → restore on failure).
+function registerGame(e) {
+  const path = join(dirname(fileURLToPath(import.meta.url)), '..', 'games.mjs');
+  const before = readFileSync(path, 'utf8');
+  const at = before.indexOf('\n];');   // close of the GAMES array (first array in the file)
+  if (at < 0) die('could not find the GAMES array close (`];`) in games.mjs — add the entry by hand.');
+  const lit = `  {\n    key: '${e.key}',\n    name: ${JSON.stringify(e.name)},\n    dir: '${e.dir}',\n` +
+    `    bundle: { android: '${e.bundle.android}', ios: '${e.bundle.ios}' },\n` +
+    `    firebaseProject: '${e.firebaseProject}',\n    bqDataset: '',\n` +
+    `    adminSlug: '${e.adminSlug}',\n    rcPrefix: '${e.rcPrefix}',\n    live: { android: false, ios: false },\n  },`;
+  const next = before.slice(0, at) + '\n' + lit + before.slice(at);
+  writeFileSync(path, next);
+  try { execSync(`node --check "${path}"`, { stdio: 'ignore' }); }
+  catch (err) { writeFileSync(path, before); die('registry edit would break games.mjs — restored it, changed nothing. Add the entry by hand.'); }
+}
 
 const SRC = join(H, T.dir);
 const DST = join(H, G.dir);
@@ -89,19 +127,25 @@ const PLACEHOLDER_GJSON = JSON.stringify({
   client: [{ client_info: { android_client_info: { package_name: 'REPLACE_ME' } } }],
 }, null, 2);
 
-// ── DRY RUN: report what WOULD change, by grepping the template ──
-function grepCount(needle) {
-  // Same excludes as the real clone (below) so the preview count matches what actually gets rewritten.
-  try { return +execSync(`grep -rIl -- ${JSON.stringify(needle)} "${SRC}" --exclude-dir={node_modules,dist,.git,build,Pods,DerivedData,.gradle,ota-host,backups,.vite} 2>/dev/null | wc -l`).toString().trim(); }
-  catch { return 0; }
+// ── DRY RUN: report what WOULD change. Count over the template with the EXACT filters the real rewrite
+// uses (walk + TEXT_RE + SKIP_FILES), so the preview number matches --go precisely — not an inflated grep.
+function previewCounts() {
+  const c = { bundle: 0, name: 0 };
+  for (const f of walk(SRC)) {
+    if (!TEXT_RE.test(f) || SKIP_FILES.test(f)) continue;
+    let t; try { t = readFileSync(f, 'utf8'); } catch { continue; }
+    if (t.includes(TPL_BUNDLE) || t.includes(TPL_BUNDLE_IOS)) c.bundle++;
+    if (t.includes(TPL_NAME)) c.name++;
+  }
+  return c;
 }
 if (!GO) {
+  const c = previewCounts();
   console.log(`\nDRY RUN — new game "${G.key}" (${G.name}) from template "${T.key}" (${T.name})`);
   console.log(`  ${SRC}  →  ${DST}\n`);
-  console.log('Identity rewrites (files containing the template value):');
-  console.log(`  bundle   ${TPL_BUNDLE}  →  ${G.bundle.android}        · ${grepCount(TPL_BUNDLE)} files`);
-  if (TPL_BUNDLE_IOS !== TPL_BUNDLE) console.log(`  iOS bundle ${TPL_BUNDLE_IOS}  →  ${G.bundle.ios}      · ${grepCount(TPL_BUNDLE_IOS)} files`);
-  console.log(`  name     "${TPL_NAME}"  →  "${G.name}"        · ${grepCount(TPL_NAME)} files`);
+  console.log('Identity rewrites (text files that get rewritten — matches --go exactly):');
+  console.log(`  bundle   ${TPL_BUNDLE}  →  ${G.bundle.android}        · ${c.bundle} files`);
+  console.log(`  name     "${TPL_NAME}"  →  "${G.name}"        · ${c.name} files`);
   console.log(`  pkg dir  java/${TPL_PKGPATH}  →  java/${NEW_PKGPATH}`);
   console.log('\nAlso: reset version → 1.0.0 / build 1 · .firebaserc → ' + G.firebaseProject + ' · clear PUBLISHED-IOS-VERSIONS.txt');
   console.log('Drop LOUD placeholder GoogleService-Info.plist + google-services.json (audit flags them until you add the real downloads).');
