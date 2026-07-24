@@ -59,11 +59,33 @@ export const GAMES = [
     name: "Take Me Out",
     dir: 'takemeout',
     bundle: { android: 'com.nar.takemeout', ios: 'com.nar.takemeout' },
-    firebaseProject: 'takemeout-puzzle',
+    firebaseProject: 'take-me-out-62e81',  // the REAL project (the old 'takemeout-puzzle' was never created)
     bqDataset: '',
     adminSlug: 'takemeout',
     rcPrefix: 'takemeout',
     live: { android: false, ios: false },
+  },
+  {
+    key: 'bussort',
+    name: 'Bus Sort',
+    dir: 'TempNar-BusSort',                // UNITY game — sparse checkout of github.com/Narcade/TempNar branch BusSort_Release_1.1.0; no web shell, admin-only tooling
+    bundle: { android: 'com.nar.bussort', ios: 'com.nar.bussort' },
+    firebaseProject: 'bus-sort-63e21',     // project number 700226239222 (read from the branch's google-services.json)
+    bqDataset: '',                         // auto-detected once the BigQuery export is linked
+    adminSlug: 'bussort',
+    rcPrefix: 'bussort',
+    live: { android: false, ios: false },  // flip when the store build is approved
+  },
+  {
+    key: 'followrabbits',
+    name: 'Follow Rabbits',
+    dir: 'TempNar-FollowRabbits',          // UNITY game — sparse checkout of github.com/Narcade/TempNar branch FollowRabbits_Release_1.1.0; no web shell, admin-only tooling
+    bundle: { android: 'com.nar.followrabbits', ios: 'com.nar.followrabbits' },
+    firebaseProject: 'follow-rabbits',     // project number 432776343515 (read from the branch's google-services.json)
+    bqDataset: '',                         // auto-detected once the BigQuery export is linked
+    adminSlug: 'followrabbits',
+    rcPrefix: 'followrabbits',
+    live: { android: false, ios: false },  // flip when the store build is approved
   },
 ];
 

@@ -1,0 +1,60 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// FOLLOW RABBITS PLAYABLE ENGINE BUILD — node scripts/build-followrabbits-engine.mjs
+//
+// Assembles the single-file playable-ad engine from:
+//   arrowadmin/admin/followrabbits-data/engine-template.html   (UI + game shell)
+//   arrowadmin/admin/followrabbits-sim.js                      (inlined verbatim)
+//   campaign level 2 (+ its solve trace)                       (default boot level)
+// into:
+//   arrowadmin/admin/followrabbits-data/base.html          (all networks)
+//   arrowadmin/admin/followrabbits-data/base.google.html   (adds the literal
+//        exitapi.js tag Google requires — NEVER ship that build to Meta/Moloco)
+//
+// The studio + public-link runner inject configs through the compiled-in
+// `window.__FRCFG__=null` slot — the engine file itself stays byte-identical.
+// RE-RUN THIS after ANY change to followrabbits-sim.js or the template.
+// ─────────────────────────────────────────────────────────────────────────────
+import { readFileSync, writeFileSync } from 'fs';
+import { join } from 'path';
+import { homedir } from 'os';
+import { createRequire } from 'module';
+
+const HOME = homedir();
+const ADMIN = join(HOME, 'arrowadmin', 'admin');
+const DATA = join(ADMIN, 'followrabbits-data');
+
+const require = createRequire(import.meta.url);
+const FRSim = require(join(ADMIN, 'followrabbits-sim.js'));
+
+const template = readFileSync(join(DATA, 'engine-template.html'), 'utf8');
+const simSrc = readFileSync(join(ADMIN, 'followrabbits-sim.js'), 'utf8');
+
+// default boot level: campaign level 2 (single mechanic, 3 colors, quick win),
+// with its solve trace baked in so the idle hint + auto-play work out of the box
+const camp = JSON.parse(readFileSync(join(DATA, 'campaign.json'), 'utf8'));
+const BOOT_N = 2;
+const entry = camp.levels.find((l) => l.level === BOOT_N);
+if (!entry) { console.error('✗ campaign level ' + BOOT_N + ' missing'); process.exit(1); }
+const { level, ...dto } = entry;
+const L = FRSim.fromDto(dto);
+const solved = FRSim.canFinish(L, 40, 8000);
+if (!solved || !solved.finished) { console.error('✗ boot level ' + BOOT_N + ' did not solve — engine hint/auto-play would be dead'); process.exit(1); }
+dto.trace = solved.trace.map((s) => ({ pit: s.pit, anchor: s.anchor }));
+console.log(`✓ boot level ${BOOT_N} solved — ${solved.collections} collections, ${dto.trace.length} steps`);
+
+// the sim exports itself for node; the inline copy must not run module code paths
+const inlineSim = simSrc.replace(/\/\*[\s\S]*?═══+\s*\*\//, '/* FRSim — inlined by build-followrabbits-engine.mjs; edit followrabbits-sim.js */');
+
+let html = template
+  .replace('/*__FRSIM__*/', () => inlineSim)
+  .replace('/*__BOOTLEVEL__*/', () => JSON.stringify(dto));
+
+if (html.includes('/*__FRSIM__*/') || html.includes('/*__BOOTLEVEL__*/')) { console.error('✗ template placeholders not replaced'); process.exit(1); }
+if (!html.includes('window.__FRCFG__=null')) { console.error('✗ __FRCFG__ slot missing'); process.exit(1); }
+
+const base = html.replace('<!--GOOGLE_EXITAPI-->', '');
+const google = html.replace('<!--GOOGLE_EXITAPI-->', '<script type="text/javascript" src="https://tpc.googlesyndication.com/pagead/gadgets/html5/api/exitapi.js"></script>');
+
+writeFileSync(join(DATA, 'base.html'), base);
+writeFileSync(join(DATA, 'base.google.html'), google);
+console.log(`✓ base.html ${(base.length / 1024).toFixed(0)} KB · base.google.html ${(google.length / 1024).toFixed(0)} KB`);
