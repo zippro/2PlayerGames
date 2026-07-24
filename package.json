@@ -6,7 +6,11 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "setup:liveops": "node scripts/setup-liveops-backend.mjs",
+    "analytics:followrabbits": "node scripts/build-unity-analytics.mjs followrabbits",
+    "analytics:bussort": "node scripts/build-unity-analytics.mjs bussort",
+    "analytics:unity": "node scripts/build-unity-analytics.mjs followrabbits && node scripts/build-unity-analytics.mjs bussort"
   },
   "dependencies": {
     "next": "16.2.7",
@@ -16,6 +20,7 @@
   },
   "devDependencies": {
     "eslint": "^9",
-    "eslint-config-next": "16.2.7"
+    "eslint-config-next": "16.2.7",
+    "sharp": "^0.35.1"
   }
 }
