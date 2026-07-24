@@ -76,8 +76,13 @@ const n = (v) => Number(v || 0);
 console.log(`Dataset ${DATASET} · last ${DAYS} days · ${PROJECT}`);
 
 // ── Unity GameShell event vocabulary ─────────────────────────────────────────
-// Level flow:  Level_Start (param level) · DifficultySeed (params level?,
-//              LevelSuccess='Win'|'Fail') fired at level end.
+// VERIFIED against the Scripts assembly (event inventory 2026-07-24):
+// Level flow:  Level_Start (param level) · DifficultySeed (params level,
+//              LevelSuccess='Win'|'Fail') fired at level end. (Per-level funnel
+//              names Level_{N}_S/_C/_F also exist but are high-cardinality.)
+// Revenue:     custom_revenue (Source='ad'|'inapp', value+currency) — the game's
+//              own reliable revenue event; ad_impression value is eCPM-based so
+//              it is used ONLY for impression counts + format split.
 // Ad revenue:  GA4 'ad_impression' (AppLovin MAX ILRD → Firebase; value+currency,
 //              param ad_format). Automatics: first_open, session_start,
 //              user_engagement (engagement_time_msec), in_app_purchase.
@@ -91,8 +96,8 @@ try {
     SELECT event_date AS date,
       COUNT(DISTINCT user_pseudo_id) AS dau,
       COUNT(DISTINCT IF(event_name='first_open', user_pseudo_id, NULL)) AS newUsers,
-      ROUND(SUM(IF(event_name='ad_impression', COALESCE(event_value_in_usd,0), 0)), 4) AS adRev,
-      ROUND(SUM(IF(event_name='in_app_purchase', COALESCE(event_value_in_usd,0), 0)), 4) AS iapRev
+      ROUND(SUM(IF(event_name='custom_revenue' AND (SELECT value.string_value FROM UNNEST(event_params) WHERE key='Source')='ad', COALESCE(event_value_in_usd,0), 0)), 4) AS adRev,
+      ROUND(SUM(IF(event_name='custom_revenue' AND (SELECT value.string_value FROM UNNEST(event_params) WHERE key='Source')='inapp', COALESCE(event_value_in_usd,0), 0)), 4) AS iapRev
     FROM ${T} WHERE ${SUF}
     GROUP BY date ORDER BY date`).map((r) => ({
       date: r.date, dau: n(r.dau), newUsers: n(r.newUsers),
@@ -103,8 +108,8 @@ try {
     SELECT
       COUNT(DISTINCT user_pseudo_id) AS mau,
       COUNT(DISTINCT IF(event_name='first_open', user_pseudo_id, NULL)) AS installs,
-      ROUND(SUM(IF(event_name='ad_impression', COALESCE(event_value_in_usd,0), 0)), 2) AS adRev,
-      ROUND(SUM(IF(event_name='in_app_purchase', COALESCE(event_value_in_usd,0), 0)), 2) AS iapRev,
+      ROUND(SUM(IF(event_name='custom_revenue' AND (SELECT value.string_value FROM UNNEST(event_params) WHERE key='Source')='ad', COALESCE(event_value_in_usd,0), 0)), 2) AS adRev,
+      ROUND(SUM(IF(event_name='custom_revenue' AND (SELECT value.string_value FROM UNNEST(event_params) WHERE key='Source')='inapp', COALESCE(event_value_in_usd,0), 0)), 2) AS iapRev,
       COUNTIF(event_name='ad_impression') AS adImps,
       ROUND(SUM(IF(event_name='user_engagement',
         (SELECT value.int_value FROM UNNEST(event_params) WHERE key='engagement_time_msec'), 0)) / 1000 / 60, 0) AS engMin
