@@ -36,28 +36,28 @@ PALETTE = {
     'Gray': '#8C8A8C', 'Cream': '#F8E2C5', 'Blue': '#4FA8FF', 'DarkRed': '#B32E3D',
 }
 
-# ── rabbit ───────────────────────────────────────────────────────────────────
-def build_rabbits():
-    p = PSDImage.open(os.path.join(ART, 'PitTiles/Rabbits/T_Rabbit_Idle.psb'))
+# ── rabbits (idle + the game's falling pose, recolored to all 11) ────────────
+def recolor_pose(psb_rel, body_names, face_names, nose_src, prefix):
+    p = PSDImage.open(os.path.join(ART, psb_rel))
     layers = {l.name: l for l in p}
     W, H = p.size
 
     def stack(names):
         canvas = Image.new('RGBA', (W, H), (0, 0, 0, 0))
         for n in names:
-            l = layers[n]
+            l = layers.get(n)
+            if l is None: continue
             canvas.alpha_composite(l.composite(), (l.bbox[0], l.bbox[1]))
         return canvas
 
-    # nose: the pink pixels of the muzzle layer stay pink on every color
-    m1 = np.asarray(stack(['P1_Mouth1'])).astype(np.int16)
+    # nose: the pink pixels of the muzzle/head layer stay pink on every color
+    m1 = np.asarray(stack([nose_src])).astype(np.int16)
     pink = (m1[..., 3] > 40) & (m1[..., 0] > m1[..., 1] + 40) & (m1[..., 0] > m1[..., 2] + 20)
     nose = np.zeros_like(m1); nose[pink] = m1[pink]
     nose_img = Image.fromarray(nose.astype(np.uint8), 'RGBA')
 
-    body = stack(['P1_Body', 'P1_Ear_R', 'P1_Ear_L', 'P1_Mouth1', 'P1_Hand_R', 'P1_Hand_L'])
-    face = stack(['P1_Ear_Rp', 'P1_Ear_Lp', 'P1_EyeWhite', 'P1_EyeBall_L', 'P1_EyeBall_R',
-                  'P1_EyeBrow_L', 'P1_EyeBrow_R', 'blush', 'P1_Mouth1p'])
+    body = stack(body_names)
+    face = stack(face_names)
     face.alpha_composite(nose_img)
 
     a = np.asarray(body).astype(np.float32)
@@ -74,7 +74,21 @@ def build_rabbits():
         # target height ~= 1.15 cells so the rabbit slightly overflows its tile like in-game
         th = int(CELL * 1.15)
         tw = int(W * th / H)
-        out['rabbit_' + name] = r.resize((tw, th), Image.LANCZOS)
+        out[prefix + name] = r.resize((tw, th), Image.LANCZOS)
+    return out
+
+def build_rabbits():
+    out = recolor_pose('PitTiles/Rabbits/T_Rabbit_Idle.psb',
+        ['P1_Body', 'P1_Ear_R', 'P1_Ear_L', 'P1_Mouth1', 'P1_Hand_R', 'P1_Hand_L'],
+        ['P1_Ear_Rp', 'P1_Ear_Lp', 'P1_EyeWhite', 'P1_EyeBall_L', 'P1_EyeBall_R',
+         'P1_EyeBrow_L', 'P1_EyeBrow_R', 'blush', 'P1_Mouth1p'],
+        'P1_Mouth1', 'rabbit_')
+    # the game's fall-into-the-hole pose (used by the collect animation)
+    out.update(recolor_pose('PitTiles/Rabbits/T_Rabbit_Fall_P1.psb',
+        ['P3_Leg3_L', 'P3_Leg3_R', 'P3_Body', 'P3_Arm_L', 'P3_Arm_R', 'P3_Head', 'P3_Ear2_L', 'P3_Ear2_R'],
+        ['P3_Ear2_Lp', 'P3_Ear2_Rp', 'P3_EyeWhite', 'P3_EyeBall_L', 'P3_EyeBall_R',
+         'P3_EyeBrow_L', 'P3_EyeBrow_R', 'Blush', 'P3_Mouthp'],
+        'P3_Head', 'rabbit_fall_'))
     return out
 
 # ── shaped sheets (holes / ice / stone) with auto cell-maps ──────────────────
