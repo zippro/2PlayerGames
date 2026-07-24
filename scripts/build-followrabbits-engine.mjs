@@ -28,6 +28,9 @@ const FRSim = require(join(ADMIN, 'followrabbits-sim.js'));
 
 const template = readFileSync(join(DATA, 'engine-template.html'), 'utf8');
 const simSrc = readFileSync(join(ADMIN, 'followrabbits-sim.js'), 'utf8');
+const artSrc = readFileSync(join(ADMIN, 'followrabbits-art.js'), 'utf8');
+const atlasMeta = readFileSync(join(DATA, 'atlas.json'), 'utf8');
+const atlasB64 = 'data:image/webp;base64,' + readFileSync(join(DATA, 'atlas.webp')).toString('base64');
 
 // default boot level: campaign level 2 (single mechanic, 3 colors, quick win),
 // with its solve trace baked in so the idle hint + auto-play work out of the box
@@ -47,9 +50,14 @@ const inlineSim = simSrc.replace(/\/\*[\s\S]*?═══+\s*\*\//, '/* FRSim — 
 
 let html = template
   .replace('/*__FRSIM__*/', () => inlineSim)
+  .replace('/*__FRART__*/', () => '/* FRArt — inlined by build; edit followrabbits-art.js */\n' + artSrc)
+  .replace('/*__ATLASMETA__*/', () => atlasMeta)
+  .replace('__ATLASB64__', () => atlasB64)
   .replace('/*__BOOTLEVEL__*/', () => JSON.stringify(dto));
 
-if (html.includes('/*__FRSIM__*/') || html.includes('/*__BOOTLEVEL__*/')) { console.error('✗ template placeholders not replaced'); process.exit(1); }
+for (const ph of ['/*__FRSIM__*/', '/*__FRART__*/', '/*__ATLASMETA__*/', '__ATLASB64__', '/*__BOOTLEVEL__*/']) {
+  if (html.includes(ph)) { console.error('✗ template placeholder not replaced: ' + ph); process.exit(1); }
+}
 if (!html.includes('window.__FRCFG__=null')) { console.error('✗ __FRCFG__ slot missing'); process.exit(1); }
 
 const base = html.replace('<!--GOOGLE_EXITAPI-->', '');
