@@ -37,6 +37,10 @@ const handUri = (n) => {
   return existsSync(p) ? 'data:image/png;base64,' + readFileSync(p).toString('base64') : '';
 };
 const handUp = handUri('hand-up.png'), handDown = handUri('hand-down.png');
+// the REAL game sounds (scripts/build-followrabbits-audio.py → audio.json);
+// engine falls back to synth when absent, so a missing file is not fatal
+const audioPath = join(DATA, 'audio.json');
+const audioJson = existsSync(audioPath) ? readFileSync(audioPath, 'utf8') : 'null';
 
 // default boot level: campaign level 2 (single mechanic, 3 colors, quick win),
 // with its solve trace baked in so the idle hint + auto-play work out of the box
@@ -61,9 +65,10 @@ let html = template
   .replace('__ATLASB64__', () => atlasB64)
   .replace('__HANDUP__', () => handUp)
   .replace('__HANDDOWN__', () => handDown)
+  .replace('/*__AUDIO__*/', () => audioJson)
   .replace('/*__BOOTLEVEL__*/', () => JSON.stringify(dto));
 
-for (const ph of ['/*__FRSIM__*/', '/*__FRART__*/', '/*__ATLASMETA__*/', '__ATLASB64__', '__HANDUP__', '__HANDDOWN__', '/*__BOOTLEVEL__*/']) {
+for (const ph of ['/*__FRSIM__*/', '/*__FRART__*/', '/*__ATLASMETA__*/', '__ATLASB64__', '__HANDUP__', '__HANDDOWN__', '/*__AUDIO__*/', '/*__BOOTLEVEL__*/']) {
   if (html.includes(ph)) { console.error('✗ template placeholder not replaced: ' + ph); process.exit(1); }
 }
 if (!html.includes('window.__FRCFG__=null')) { console.error('✗ __FRCFG__ slot missing'); process.exit(1); }
