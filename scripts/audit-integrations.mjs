@@ -31,6 +31,7 @@ const ONLY = (() => { const i = process.argv.indexOf('--game'); return i >= 0 ? 
 const GAMES = REGISTRY.filter((g) => !ONLY || g.key === ONLY).map((g) => ({
   key: g.key, name: g.name, dir: join(H, g.dir), project: g.firebaseProject,
   bundle: g.bundle.android, bundleIos: g.bundle.ios, dataset: g.bqDataset, live: g.live || {},
+  unity: !!g.unity,
 }));
 
 // ── low-level probes ──
@@ -58,6 +59,33 @@ function staticChecks(g) {
 
   const out = {};
   const set = (cat, id, res) => { (out[cat] ||= []).push({ id, ...res }); };
+
+  // ── UNITY games (Bus Sort, Follow Rabbits) ────────────────────────────────
+  // No web shell — the Capacitor-path checks below would all be false-reds.
+  // Verify the Unity checkout's OWN configs instead (fall back to `git show`
+  // when the file sits outside the blobless sparse checkout).
+  if (g.unity) {
+    const readu = (rel) => {
+      const p = join(g.dir, rel);
+      if (existsSync(p)) return readFileSync(p, 'utf8');
+      try { return execSync(`git -C "${g.dir}" show HEAD:"${rel}"`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return null; }
+    };
+    const gj = readu('Assets/google-services.json');
+    set('Firebase', 'Android Firebase config (Unity)', gj == null ? FAIL('Assets/google-services.json missing from the release branch')
+      : (gj.includes(g.bundle) && gj.includes(g.project)) ? PASS(`Assets/google-services.json · ${g.bundle} · ${g.project}`)
+      : FAIL(`Assets/google-services.json does not carry ${g.bundle} + ${g.project}`));
+    const pl = readu('Assets/GoogleService-Info.plist');
+    set('Firebase', 'iOS Firebase config (Unity)', pl == null ? WARN('Assets/GoogleService-Info.plist not on the branch — iOS build cannot init Firebase')
+      : (pl.includes(g.bundleIos) && pl.includes(g.project)) ? PASS(`Assets/GoogleService-Info.plist · ${g.bundleIos} · ${g.project}`)
+      : FAIL(`Assets/GoogleService-Info.plist does not carry ${g.bundleIos} + ${g.project}`));
+    set('iOS Analytics', 'GA collection', NA('Unity build — GA is enabled in-app; verify via DebugView, then the Live BigQuery row below'));
+    set('AppLovin', 'MAX mediation', NA('Unity build — MAX ships in the Unity project (Assets/MaxSdk); console-side verification'));
+    set('IAP', 'Strict ownership', NA('Unity build — UnityPurchasing (Assets/Scripts/UnityPurchasing)'));
+    set('AppsFlyer', 'AppLaunch event convention', readu('Assets/AppsFlyer') !== undefined ? NA('Unity AppsFlyer SDK — verify event names in the per-app live viewer') : NA('Unity build'));
+    set('iOS Privacy', 'Privacy manifest', NA('Unity build — privacy manifests ship with the Unity iOS export'));
+    set('Parity', 'Cross-game critical fixes', NA('web-shell parity list does not apply to a Unity game'));
+    return out;
+  }
 
   // ── Firebase config ── (a scaffold PLACEHOLDER — contains REPLACE_ME — is never valid)
   if (!existsSync(gsi)) set('Firebase', 'iOS Firebase config present', FAIL('GoogleService-Info.plist MISSING — Firebase cannot init on iOS'));

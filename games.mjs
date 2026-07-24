@@ -69,6 +69,7 @@ export const GAMES = [
     key: 'bussort',
     name: 'Bus Sort',
     dir: 'TempNar-BusSort',                // UNITY game — sparse checkout of github.com/Narcade/TempNar branch BusSort_Release_1.1.0; no web shell, admin-only tooling
+    unity: true,                           // audit checks the Unity checkout's own configs, not the web-shell paths
     bundle: { android: 'com.nar.bussort', ios: 'com.nar.bussort' },
     firebaseProject: 'bus-sort-63e21',     // project number 700226239222 (read from the branch's google-services.json)
     bqDataset: '',                         // auto-detected once the BigQuery export is linked
@@ -80,6 +81,7 @@ export const GAMES = [
     key: 'followrabbits',
     name: 'Follow Rabbits',
     dir: 'TempNar-FollowRabbits',          // UNITY game — sparse checkout of github.com/Narcade/TempNar branch FollowRabbits_Release_1.1.0; no web shell, admin-only tooling
+    unity: true,                           // audit checks the Unity checkout's own configs, not the web-shell paths
     bundle: { android: 'com.nar.followrabbits', ios: 'com.nar.followrabbits' },
     firebaseProject: 'follow-rabbits',     // project number 432776343515 (read from the branch's google-services.json)
     bqDataset: '',                         // auto-detected once the BigQuery export is linked

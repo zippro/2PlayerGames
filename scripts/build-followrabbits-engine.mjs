@@ -14,7 +14,7 @@
 // `window.__FRCFG__=null` slot — the engine file itself stays byte-identical.
 // RE-RUN THIS after ANY change to followrabbits-sim.js or the template.
 // ─────────────────────────────────────────────────────────────────────────────
-import { readFileSync, writeFileSync } from 'fs';
+import { readFileSync, writeFileSync, existsSync } from 'fs';
 import { join } from 'path';
 import { homedir } from 'os';
 import { createRequire } from 'module';
@@ -31,6 +31,12 @@ const simSrc = readFileSync(join(ADMIN, 'followrabbits-sim.js'), 'utf8');
 const artSrc = readFileSync(join(ADMIN, 'followrabbits-art.js'), 'utf8');
 const atlasMeta = readFileSync(join(DATA, 'atlas.json'), 'utf8');
 const atlasB64 = 'data:image/webp;base64,' + readFileSync(join(DATA, 'atlas.webp')).toString('base64');
+// the shared white glove pointer (same PNGs the other games' playables ship)
+const handUri = (n) => {
+  const p = join(HOME, 'arrowadmin', 'game', n);
+  return existsSync(p) ? 'data:image/png;base64,' + readFileSync(p).toString('base64') : '';
+};
+const handUp = handUri('hand-up.png'), handDown = handUri('hand-down.png');
 
 // default boot level: campaign level 2 (single mechanic, 3 colors, quick win),
 // with its solve trace baked in so the idle hint + auto-play work out of the box
@@ -53,9 +59,11 @@ let html = template
   .replace('/*__FRART__*/', () => '/* FRArt — inlined by build; edit followrabbits-art.js */\n' + artSrc)
   .replace('/*__ATLASMETA__*/', () => atlasMeta)
   .replace('__ATLASB64__', () => atlasB64)
+  .replace('__HANDUP__', () => handUp)
+  .replace('__HANDDOWN__', () => handDown)
   .replace('/*__BOOTLEVEL__*/', () => JSON.stringify(dto));
 
-for (const ph of ['/*__FRSIM__*/', '/*__FRART__*/', '/*__ATLASMETA__*/', '__ATLASB64__', '/*__BOOTLEVEL__*/']) {
+for (const ph of ['/*__FRSIM__*/', '/*__FRART__*/', '/*__ATLASMETA__*/', '__ATLASB64__', '__HANDUP__', '__HANDDOWN__', '/*__BOOTLEVEL__*/']) {
   if (html.includes(ph)) { console.error('✗ template placeholder not replaced: ' + ph); process.exit(1); }
 }
 if (!html.includes('window.__FRCFG__=null')) { console.error('✗ __FRCFG__ slot missing'); process.exit(1); }
