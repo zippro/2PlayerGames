@@ -76,31 +76,39 @@ const n = (v) => Number(v || 0);
 console.log(`Dataset ${DATASET} · last ${DAYS} days · ${PROJECT}`);
 
 // ── Unity GameShell event vocabulary ─────────────────────────────────────────
-// VERIFIED against the Scripts assembly (event inventory 2026-07-24):
-// Level flow:  Level_Start (param level) · DifficultySeed (params level,
-//              LevelSuccess='Win'|'Fail') fired at level end. (Per-level funnel
-//              names Level_{N}_S/_C/_F also exist but are high-cardinality.)
-// Revenue:     custom_revenue (Source='ad'|'inapp', value+currency) — the game's
-//              own reliable revenue event; ad_impression value is eCPM-based so
-//              it is used ONLY for impression counts + format split.
-// Ad revenue:  GA4 'ad_impression' (AppLovin MAX ILRD → Firebase; value+currency,
-//              param ad_format). Automatics: first_open, session_start,
-//              user_engagement (engagement_time_msec), in_app_purchase.
+// VERIFIED against the LIVE BigQuery export (bus-sort 2026-07-24; Follow
+// Rabbits ships the identical GameShell set):
+// Level flow:  Level_Start (param level) · LevelDesign at level END with
+//              params level, LevelSuccess='Win'|'Fail', LevelPlayTime (sec),
+//              FirstTryWin, FailCount. (DifficultySeed does NOT exist in the
+//              live export - earlier assembly reading was wrong.)
+// Revenue:     custom_revenue (Source='ad'|'inapp', SourceType, level) with the
+//              amount in the DOUBLE param `value` + `currency` - GA4 leaves
+//              event_value_in_usd NULL for it, so read the param directly.
+// Ad counts:   GA4 'ad_impression' (MAX ILRD; param ad_format) for impression
+//              counts + format split/eCPM. Automatics: first_open,
+//              session_start, user_engagement (engagement_time_msec).
 const EV_START = 'Level_Start';
-const EV_END = 'DifficultySeed';
+const EV_END = 'LevelDesign';
 const P_SUCCESS = 'LevelSuccess';
+// SQL fragment: custom_revenue amount in USD (param double `value`).
+const REV_VAL = `(SELECT value.double_value FROM UNNEST(event_params) WHERE key='value')`;
+const REV_SRC = `(SELECT value.string_value FROM UNNEST(event_params) WHERE key='Source')`;
 
 let daily = [], levels = [], platforms = {}, ads = { formats: {} }, kpis = {};
+let retention = [], adDaily = [];
 try {
   daily = bq(`
     SELECT event_date AS date,
       COUNT(DISTINCT user_pseudo_id) AS dau,
       COUNT(DISTINCT IF(event_name='first_open', user_pseudo_id, NULL)) AS newUsers,
-      ROUND(SUM(IF(event_name='custom_revenue' AND (SELECT value.string_value FROM UNNEST(event_params) WHERE key='Source')='ad', COALESCE(event_value_in_usd,0), 0)), 4) AS adRev,
-      ROUND(SUM(IF(event_name='custom_revenue' AND (SELECT value.string_value FROM UNNEST(event_params) WHERE key='Source')='inapp', COALESCE(event_value_in_usd,0), 0)), 4) AS iapRev
+      ROUND(SUM(IF(event_name='custom_revenue' AND ${REV_SRC}='ad', COALESCE(${REV_VAL},0), 0)), 4) AS adRev,
+      ROUND(SUM(IF(event_name='custom_revenue' AND ${REV_SRC}!='ad', COALESCE(${REV_VAL},0), 0)), 4) AS iapRev
     FROM ${T} WHERE ${SUF}
     GROUP BY date ORDER BY date`).map((r) => ({
       date: r.date, dau: n(r.dau), newUsers: n(r.newUsers),
+      adRev: Math.round(n(r.adRev) * 10000) / 10000,
+      iapRev: Math.round(n(r.iapRev) * 10000) / 10000,
       revenue: Math.round((n(r.adRev) + n(r.iapRev)) * 100) / 100,
     }));
 
@@ -108,11 +116,12 @@ try {
     SELECT
       COUNT(DISTINCT user_pseudo_id) AS mau,
       COUNT(DISTINCT IF(event_name='first_open', user_pseudo_id, NULL)) AS installs,
-      ROUND(SUM(IF(event_name='custom_revenue' AND (SELECT value.string_value FROM UNNEST(event_params) WHERE key='Source')='ad', COALESCE(event_value_in_usd,0), 0)), 2) AS adRev,
-      ROUND(SUM(IF(event_name='custom_revenue' AND (SELECT value.string_value FROM UNNEST(event_params) WHERE key='Source')='inapp', COALESCE(event_value_in_usd,0), 0)), 2) AS iapRev,
+      ROUND(SUM(IF(event_name='custom_revenue' AND ${REV_SRC}='ad', COALESCE(${REV_VAL},0), 0)), 2) AS adRev,
+      ROUND(SUM(IF(event_name='custom_revenue' AND ${REV_SRC}!='ad', COALESCE(${REV_VAL},0), 0)), 2) AS iapRev,
       COUNTIF(event_name='ad_impression') AS adImps,
+      COUNT(DISTINCT IF(event_name='ad_impression' AND (SELECT value.string_value FROM UNNEST(event_params) WHERE key='ad_format') LIKE '%rew%', user_pseudo_id, NULL)) AS rewUsers,
       ROUND(SUM(IF(event_name='user_engagement',
-        (SELECT value.int_value FROM UNNEST(event_params) WHERE key='engagement_time_msec'), 0)) / 1000 / 60, 0) AS engMin
+        (SELECT COALESCE(value.int_value, CAST(value.double_value AS INT64)) FROM UNNEST(event_params) WHERE key='engagement_time_msec'), 0)) / 1000 / 60, 0) AS engMin
     FROM ${T} WHERE ${SUF}`)[0] || {};
 
   const ret = bq(`
@@ -136,7 +145,7 @@ try {
     dau: n(today.dau), dauAvg, mau: n(k.mau), installs: n(k.installs),
     revenue: totalRev, adRevenue: n(k.adRev), iapRevenue: n(k.iapRev),
     arpdau: dauAvg ? Math.round(totalRev / DAYS / dauAvg * 10000) / 10000 : 0,
-    adImpressions: n(k.adImps),
+    adImpressions: n(k.adImps), rewardedUsers: n(k.rewUsers),
     avgSessionMin: n(k.mau) ? Math.round(n(k.engMin) / n(k.mau) * 10) / 10 : 0,
     d1: n(ret.cohort) ? Math.round(1000 * n(ret.r1) / n(ret.cohort)) / 10 : null,
     d7: n(ret.cohort) ? Math.round(1000 * n(ret.r7) / n(ret.cohort)) / 10 : null,
@@ -144,35 +153,74 @@ try {
 
   levels = bq(`
     WITH per AS (
-      SELECT (SELECT value.int_value FROM UNNEST(event_params) WHERE key='level') AS level,
+      SELECT (SELECT COALESCE(value.int_value, CAST(value.double_value AS INT64)) FROM UNNEST(event_params) WHERE key='level') AS level,
         COUNT(DISTINCT IF(event_name='${EV_START}', user_pseudo_id, NULL)) AS starts,
         COUNT(DISTINCT IF(event_name='${EV_END}' AND (SELECT value.string_value FROM UNNEST(event_params) WHERE key='${P_SUCCESS}')='Win', user_pseudo_id, NULL)) AS wins,
-        COUNT(DISTINCT IF(event_name='${EV_END}' AND (SELECT value.string_value FROM UNNEST(event_params) WHERE key='${P_SUCCESS}')='Fail', user_pseudo_id, NULL)) AS fails
+        COUNT(DISTINCT IF(event_name='${EV_END}' AND (SELECT value.string_value FROM UNNEST(event_params) WHERE key='${P_SUCCESS}')='Fail', user_pseudo_id, NULL)) AS fails,
+        COUNTIF(event_name='${EV_END}' AND (SELECT value.string_value FROM UNNEST(event_params) WHERE key='${P_SUCCESS}')='Fail') AS failPlays,
+        ROUND(AVG(IF(event_name='${EV_END}',
+          (SELECT COALESCE(value.int_value, CAST(value.double_value AS INT64)) FROM UNNEST(event_params) WHERE key='LevelPlayTime'), NULL)), 1) AS avgSec,
+        COUNTIF(event_name='${EV_END}' AND (SELECT COALESCE(value.int_value,-1) FROM UNNEST(event_params) WHERE key='FirstTryWin')=1) AS firstTry,
+        COUNTIF(event_name='${EV_END}') AS plays
       FROM ${T} WHERE ${SUF} AND event_name IN ('${EV_START}','${EV_END}')
       GROUP BY level)
-    SELECT level, starts, wins, fails,
+    SELECT level, starts, wins, fails, failPlays, avgSec, plays, firstTry,
       ROUND(100*SAFE_DIVIDE(wins, NULLIF(wins+fails,0)), 1) AS winRate,
       GREATEST(0, ROUND(100*(1 - SAFE_DIVIDE(LEAD(starts) OVER (ORDER BY level), starts)), 1)) AS churnPct
     FROM per WHERE level IS NOT NULL AND level > 0 ORDER BY level LIMIT 400`)
-    .map((r) => ({ level: n(r.level), starts: n(r.starts), wins: n(r.wins), fails: n(r.fails), winRate: r.winRate == null ? null : n(r.winRate), churnPct: r.churnPct == null ? null : n(r.churnPct) }));
+    .map((r) => ({ level: n(r.level), starts: n(r.starts), wins: n(r.wins), fails: n(r.fails),
+      failPlays: n(r.failPlays), avgSec: r.avgSec == null ? null : n(r.avgSec), plays: n(r.plays),
+      firstTryPct: n(r.plays) ? Math.round(1000 * n(r.firstTry) / n(r.plays)) / 10 : null,
+      winRate: r.winRate == null ? null : n(r.winRate), churnPct: r.churnPct == null ? null : n(r.churnPct) }));
 
   for (const row of bq(`
     SELECT platform,
       COUNT(DISTINCT user_pseudo_id) AS users,
-      ROUND(SUM(IF(event_name IN ('ad_impression','in_app_purchase'), COALESCE(event_value_in_usd,0), 0)), 2) AS revenue
+      ROUND(SUM(IF(event_name='custom_revenue', COALESCE(${REV_VAL},0), 0)), 2) AS revenue
     FROM ${T} WHERE ${SUF} GROUP BY platform`)) {
     platforms[String(row.platform || 'unknown').toLowerCase()] = { users: n(row.users), revenue: n(row.revenue) };
   }
 
   for (const row of bq(`
     SELECT COALESCE((SELECT value.string_value FROM UNNEST(event_params) WHERE key='ad_format'),'unknown') AS fmt,
-      COUNT(*) AS imps, ROUND(SUM(COALESCE(event_value_in_usd,0)), 2) AS rev
+      COUNT(*) AS imps, COUNT(DISTINCT user_pseudo_id) AS users,
+      ROUND(SUM(COALESCE(event_value_in_usd,0)), 2) AS rev
     FROM ${T} WHERE ${SUF} AND event_name='ad_impression' GROUP BY fmt`)) {
     ads.formats[String(row.fmt).toLowerCase()] = {
-      imps: n(row.imps), rev: n(row.rev),
+      imps: n(row.imps), users: n(row.users), rev: n(row.rev),
       ecpm: n(row.imps) ? Math.round(n(row.rev) / n(row.imps) * 1000 * 100) / 100 : 0,
     };
   }
+
+  // Full retention curve D1..D14 (classic day-N: active exactly N days after
+  // first_open), plus the cohort each percentage is measured against.
+  retention = bq(`
+    WITH firsts AS (
+      SELECT user_pseudo_id, MIN(PARSE_DATE('%Y%m%d', event_date)) AS d0
+      FROM ${T} WHERE ${SUF} AND event_name='first_open' GROUP BY 1),
+    activity AS (
+      SELECT DISTINCT user_pseudo_id, PARSE_DATE('%Y%m%d', event_date) AS d
+      FROM ${T} WHERE ${SUF}),
+    days AS (SELECT day FROM UNNEST(GENERATE_ARRAY(1, 14)) AS day)
+    SELECT day,
+      COUNT(DISTINCT IF(f.d0 <= DATE_SUB(CURRENT_DATE(), INTERVAL day DAY), f.user_pseudo_id, NULL)) AS cohort,
+      COUNT(DISTINCT IF(a.d = DATE_ADD(f.d0, INTERVAL day DAY), f.user_pseudo_id, NULL)) AS kept
+    FROM days CROSS JOIN firsts f LEFT JOIN activity a USING(user_pseudo_id)
+    GROUP BY day ORDER BY day`).map((r) => ({
+      day: n(r.day), cohort: n(r.cohort),
+      pct: n(r.cohort) ? Math.round(1000 * n(r.kept) / n(r.cohort)) / 10 : null,
+    }));
+
+  // Daily ad revenue split by format - feeds the stacked revenue-over-time
+  // chart (uses ILRD ad_impression values; custom_revenue has no format).
+  adDaily = bq(`
+    SELECT event_date AS date,
+      COALESCE((SELECT value.string_value FROM UNNEST(event_params) WHERE key='ad_format'),'unknown') AS fmt,
+      COUNT(*) AS imps, ROUND(SUM(COALESCE(event_value_in_usd,0)), 4) AS rev
+    FROM ${T} WHERE ${SUF} AND event_name='ad_impression'
+    GROUP BY date, fmt ORDER BY date`).map((r) => ({
+      date: r.date, fmt: String(r.fmt).toLowerCase(), imps: n(r.imps), rev: n(r.rev) }));
+
 } catch (e) {
   // tables exist but a query failed (e.g. only intraday tables so far) → partial is fine
   console.warn('⚠ query failed — writing what we have:', String(e.message || e).split('\n')[0]);
@@ -181,5 +229,5 @@ try {
 writeOut({
   status: 'ok', game: NAME, project: PROJECT, dataset: DATASET,
   generatedAt: new Date().toISOString(), days: DAYS,
-  kpis, daily, levels, platforms, ads,
+  kpis, daily, levels, platforms, ads, retention, adDaily,
 });
