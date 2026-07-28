@@ -468,5 +468,31 @@ export function mixLevels(sources, opts={}) {
   const fillDeadlineMs = opts.fillDeadlineMs || Math.min(20000, Math.max(4000, Math.round(cells * 7)));
   const r = refine({ gridW: gw, gridH: gh, arrows: placed },
     { crop: false, fillTarget, fillDeadlineMs, keepEmpty: opts.keepEmpty }); // fill gaps + vary + gate
+
+  // opts.balanceEdges — EVEN MARGINS on all four sides ("köşelerini eşitle: sağ sol aşağı yukarı eşit").
+  // The packer works cell-by-cell and routinely leaves the board lopsided: a fat empty band down one
+  // edge and none on the opposite one. This re-centres the whole design inside the grid so the left
+  // and right margins match (±1 cell, unavoidable when the slack is odd) and likewise top/bottom.
+  // It is a RIGID translation of every arrow, so overlap, self-block, simplicity and solvability are
+  // all mathematically preserved — arrows keep their exact relative positions, and an escape ray that
+  // reached the border still reaches it. Re-assessed afterwards anyway so reported stats stay honest.
+  if (opts.balanceEdges && r && r.level && r.level.arrows.length) {
+    const lv = r.level;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const a of lv.arrows) for (const k of getArrowCells(a)) {
+      const [x, y] = k.split(',').map(Number);
+      if (x < minX) minX = x; if (y < minY) minY = y;
+      if (x > maxX) maxX = x; if (y > maxY) maxY = y;
+    }
+    if (Number.isFinite(minX)) {
+      const dx = Math.floor(((lv.gridW - 1 - maxX) - minX) / 2);
+      const dy = Math.floor(((lv.gridH - 1 - maxY) - minY) / 2);
+      if (dx || dy) {
+        const moved = lv.arrows.map(a => ({ id: a.id, points: a.points.map(([x, y]) => [x + dx, y + dy]) }));
+        const inBounds = moved.every(a => a.points.every(([x, y]) => x >= 0 && y >= 0 && x < lv.gridW && y < lv.gridH));
+        if (inBounds) { const bal = { gridW: lv.gridW, gridH: lv.gridH, arrows: moved }; return { ...r, level: bal, ...assess(bal), seeded: placed.length, balanced: { dx, dy } }; }
+      }
+    }
+  }
   return { ...r, seeded: placed.length };
 }
