@@ -192,6 +192,44 @@ try {
     };
   }
 
+  // ── 3-day churn: players who reached a level and NEVER came back ──────────
+  // The "graveyard level" metric, ported from Arrow's dashboard (step-churn
+  // above is only the drop to the NEXT level; this is permanent loss). A player
+  // is lost-at-L when their LAST Level_Start was L and they have had no activity
+  // of any kind for 3+ days. Denominator = players who reached L with a fair
+  // 3-day observation window, so yesterday's arrivals don't deflate the rate.
+  const LV = `(SELECT COALESCE(value.int_value, CAST(value.double_value AS INT64)) FROM UNNEST(event_params) WHERE key='level')`;
+  const churn3d = bq(`
+    WITH mx AS (SELECT MAX(PARSE_DATE('%Y%m%d', event_date)) m FROM ${T} WHERE ${SUF}),
+    ulast AS (
+      SELECT user_pseudo_id, MAX(PARSE_DATE('%Y%m%d', event_date)) AS last_date
+      FROM ${T} WHERE ${SUF} GROUP BY 1),
+    llevel AS (
+      SELECT user_pseudo_id, level FROM (
+        SELECT user_pseudo_id, ${LV} AS level,
+          ROW_NUMBER() OVER (PARTITION BY user_pseudo_id ORDER BY event_timestamp DESC) AS rn
+        FROM ${T} WHERE ${SUF} AND event_name='${EV_START}' AND ${LV} IS NOT NULL
+      ) WHERE rn=1),
+    ufirst AS (
+      SELECT user_pseudo_id, ${LV} AS level, MIN(PARSE_DATE('%Y%m%d', event_date)) AS first_date
+      FROM ${T} WHERE ${SUF} AND event_name='${EV_START}' AND ${LV} IS NOT NULL GROUP BY 1,2),
+    elig AS (
+      SELECT level, COUNT(DISTINCT user_pseudo_id) AS elig3d FROM ufirst
+      WHERE first_date <= DATE_SUB((SELECT m FROM mx), INTERVAL 3 DAY) GROUP BY level),
+    lost AS (
+      SELECT l.level, COUNT(DISTINCT l.user_pseudo_id) AS lost3d
+      FROM llevel l JOIN ulast u USING (user_pseudo_id)
+      WHERE u.last_date <= DATE_SUB((SELECT m FROM mx), INTERVAL 3 DAY) GROUP BY l.level)
+    SELECT COALESCE(e.level, lo.level) AS level,
+      COALESCE(e.elig3d, 0) AS elig3d, COALESCE(lo.lost3d, 0) AS lost3d,
+      ROUND(100*SAFE_DIVIDE(lo.lost3d, e.elig3d), 1) AS churn3dPct
+    FROM elig e FULL OUTER JOIN lost lo ON e.level = lo.level
+    WHERE COALESCE(e.level, lo.level) IS NOT NULL ORDER BY level`);
+  const by3d = {};
+  churn3d.forEach((c) => { by3d[n(c.level)] = { lost3d: n(c.lost3d), elig3d: n(c.elig3d),
+    churn3dPct: c.churn3dPct == null ? null : n(c.churn3dPct) }; });
+  levels.forEach((l) => { Object.assign(l, by3d[l.level] || { lost3d: 0, elig3d: 0, churn3dPct: null }); });
+
   // Full retention curve D1..D14 (classic day-N: active exactly N days after
   // first_open), plus the cohort each percentage is measured against.
   retention = bq(`
