@@ -32,6 +32,8 @@ export const RULES = {
   MIN_GOOD_FILL: 0.65, // even a sparse source gets filled up to at least this (no emptiness)
   FILL_MIN_LEN: 4,     // generated fill arrows are LONG (>= this); the walk varies lengths well above it
   MIN_FILL: 0.24,      // reject if still below this after filling (couldn't be made dense enough)
+  MIX_FILL_TARGET: 0.92, // Mixer default density — mixed boards must come out PACKED, not gappy
+                       //   (the adaptive rule used to bottom out at MIN_GOOD_FILL and look broken)
   MAX_DIR_SHARE: 0.50, // most-common escape direction may cover at most this fraction ("different ways")
   LOCAL_CLUSTER_RADIUS: 5, // arrows within this Chebyshev distance count as "neighbours" for LOCAL variety
   LOCAL_CLUSTER_MAX: 2, // flip an arrow when ≥ this many neighbours point the SAME way (breaks "all-down" clumps)
@@ -57,7 +59,13 @@ const isOneCell  = (a) => totalLen(a.points) === 1;
 function overlapFree(arrows){ const o={}; for(const a of arrows) for(const k of getArrowCells(a)){ if(o[k]!=null&&o[k]!==a.id) return false; o[k]=a.id; } return true; }
 function selfBlocks(a,gw,gh){ const c=getArrowCells(a),t=a.points[a.points.length-1],{dx,dy}=getEscapeDir(a); let x=t[0]+dx,y=t[1]+dy; while(x>=0&&x<gw&&y>=0&&y<gh){ if(c.has(K(x,y))) return true; x+=dx; y+=dy; } return false; }
 function isSimple(p){ const seen=new Set(); for(let i=0;i<p.length-1;i++){ let x=p[i][0],y=p[i][1]; const x2=p[i+1][0],y2=p[i+1][1]; const dx=Math.sign(x2-x),dy=Math.sign(y2-y); while(x!==x2||y!==y2){ const k=K(x,y); if(seen.has(k)) return false; seen.add(k); x+=dx; y+=dy; } } const l=p[p.length-1]; if(seen.has(K(l[0],l[1]))) return false; return true; }
-function solvable(arrows,gw,gh){ let a=arrows.map(x=>({id:x.id,points:x.points.map(q=>[...q])})); let prog=true; while(prog){prog=false; for(let i=0;i<a.length;i++){ if(canArrowEscape(a[i],a,gw,gh)){a.splice(i,1);prog=true;i--;} }} return a.length===0; }
+// Ids are normalised to a guaranteed-unique index BEFORE peeling. canArrowEscape() treats "self" as
+// "same id", so two arrows sharing an id each ignore the other as a blocker and appear to escape
+// through solid geometry — a level with duplicate ids could therefore report SOLVABLE when it is not
+// (this is exactly how an unsolvable expanded level passed the editor's check and shipped). Solvability
+// depends only on geometry, so index ids are both safe and collision-proof.
+function solvable(arrows,gw,gh){ let a=arrows.map((x,i)=>({id:'#'+i,points:x.points.map(q=>[...q])})); let prog=true; while(prog){prog=false; for(let i=0;i<a.length;i++){ if(canArrowEscape(a[i],a,gw,gh)){a.splice(i,1);prog=true;i--;} }} return a.length===0; }
+export const duplicateIds=(arrows)=>{ const s=new Set(), d=new Set(); for(const a of arrows){ const k=String(a.id); if(s.has(k)) d.add(k); s.add(k); } return [...d]; };
 export const cleanValid = (arrows,gw,gh) => arrows.length>0 && overlapFree(arrows) && arrows.every(a=>!selfBlocks(a,gw,gh)) && arrows.every(a=>isSimple(a.points)) && solvable(arrows,gw,gh);
 
 // ── connected components (4-connectivity over occupied cells) ──
@@ -161,9 +169,21 @@ function tryWalk(sx,sy,gw,gh,occ,requireRay=true,segCap=5){
   }
   return null;
 }
+// opts.keepEmpty — array of {x,y,w,h} rects (grid coords) the fill must LEAVE ALONE. Used by the Mixer
+// so a designer can carve deliberate breathing space; everything OUTSIDE the rects is packed to target.
+// Reserved cells are seeded into `occ` (so nothing is ever placed there) but excluded from BOTH sides of
+// the density ratio, otherwise the reserved area would count as "filled" and the loop would stop early.
 export function fillEmptiness(level, target=RULES.FILL_TARGET, opts={}){
   let {gridW:gw,gridH:gh}=level; let arrows=level.arrows.map(a=>({id:a.id,points:a.points.map(p=>[...p])}));
-  let occ=occSet(arrows); const total=gw*gh; let added=0;
+  let occ=occSet(arrows);
+  let reserved=0;
+  for(const r of (opts.keepEmpty||[])){
+    const x0=Math.max(0,Math.floor(r.x||0)), y0=Math.max(0,Math.floor(r.y||0));
+    const x1=Math.min(gw,x0+Math.max(0,Math.floor(r.w||0))), y1=Math.min(gh,y0+Math.max(0,Math.floor(r.h||0)));
+    for(let y=y0;y<y1;y++) for(let x=x0;x<x1;x++){ const k=K(x,y); if(!occ.has(k)){ occ.add(k); reserved++; } }
+  }
+  const total=Math.max(1, gw*gh-reserved); let added=0;
+  const filledNow=()=>occ.size-reserved;   // arrow cells only
   // Hard TIME BUDGET so a huge grid can never hang the UI: each solvability re-check is O(arrows²), and a
   // big enlarged grid has thousands of empty cells → without this, fill (and expand, which fills a grown
   // grid) could run for minutes. On timeout we stop with whatever we've placed — still valid + solvable.
@@ -173,12 +193,12 @@ export function fillEmptiness(level, target=RULES.FILL_TARGET, opts={}){
     // pocket pass builds SHORT contained arrows (segCap 2) so they stay inside the empty region and
     // don't cross into other arrows' escape paths; the open pass can run long zigzags.
     const segCap=requireRay?5:3;
-    while(occ.size/total < target && tries<maxTries){ tries++;
+    while(filledNow()/total < target && tries<maxTries){ tries++;
       if((tries & 63)===0 && Date.now()>deadline) break;   // time budget — bail with a valid partial fill
       const [ex,ey]=order[(tries*97)%order.length]; if(occ.has(K(ex,ey))) continue;
       let cand=tryWalk(ex,ey,gw,gh,occ,requireRay,segCap);
       if(!cand && requireRay){ let best=null; for(const d1 of DIRS) for(const d2 of PERP[d1.join(',')]){ const c=tryL(ex,ey,d1,d2,gw,gh,occ); if(c&&(!best||totalLen(c.points)>totalLen(best.points))) best=c; } cand=best; }
-      if(cand){ const arrow={id:'f'+added,points:cand.points}; const trial=[...arrows,arrow];
+      if(cand){ const arrow={id:'__t'+added,points:cand.points}; const trial=[...arrows,arrow];   // temp id: must not collide with an existing id or the id-keyed validity checks below misjudge it (final ids assigned after the passes)
         // A requireRay arrow was built with a CLEAR escape ray over the current board → it's immediately
         // escapable, so adding it can never break solvability (remove it first; the rest is unchanged).
         // Skip the O(arrows²) solvable() check for those — that check was the bottleneck that left big
@@ -193,7 +213,18 @@ export function fillEmptiness(level, target=RULES.FILL_TARGET, opts={}){
   // opts.keepIds (interactive "Fill spaces"): leave EXISTING arrows byte-identical (same id + order) so
   // the board doesn't visually reshuffle — only the newly-added fill arrows are relabelled. Default
   // renumbers everything (clean output for the generation pipeline).
-  if(opts.keepIds){ const base=level.arrows.length; arrows=arrows.map((a,i)=> i<base ? a : {id:'f'+String(i-base+1).padStart(2,'0'),points:a.points}); }
+  // Fill ids must be unique against the ids ALREADY on the level, not restart at f01 every run — the
+  // editor's Fill/Expand can run repeatedly on the same board, and a second run used to re-emit f01,
+  // f02… colliding with the first run's fill arrows. Duplicate ids are corrupting in the game: removal
+  // is `arrows.filter(a => a.id !== tapped)` (one tap deletes BOTH), React keys collide, and the
+  // id-keyed escapable/blocked-red Sets collapse — which surfaced as a win firing with arrows still on
+  // the board. Skip past any id already in use.
+  if(opts.keepIds){ const base=level.arrows.length;
+    const used=new Set(level.arrows.map(a=>String(a.id)));
+    let n=0;
+    arrows=arrows.map((a,i)=>{ if(i<base) return a;
+      let id; do { id='f'+String(++n).padStart(2,'0'); } while(used.has(id));
+      used.add(id); return {id,points:a.points}; }); }
   else arrows=arrows.map((a,i)=>({id:'a'+String(i+1).padStart(2,'0'),points:a.points}));
   return { level:{...level,gridW:gw,gridH:gh,arrows}, added };
 }
@@ -243,8 +274,16 @@ export function lengthenShort(level){
 // direction over MAX_DIR_SHARE ("too same-way"). Fix WITHOUT losing arrows: REVERSE arrows whose head
 // points the dominant way (flip 180°) wherever the reversed arrow is still a proper, solvable arrow.
 // Same cells → overlap stays clean; we re-check self-block, head-turn and full solvability each flip.
-export function rebalanceDirections(level){
+export function rebalanceDirections(level, opts={}){
   const {gridW:gw,gridH:gh}=level;
+  // Designer gap rects (see fillEmptiness): reroute() regrows arrow HEADS up to 8 cells, so without
+  // this it happily grew them straight into a reserved region that the seed + fill passes had kept clear.
+  const reservedCells=new Set();
+  for(const r of (opts.keepEmpty||[])){
+    const x0=Math.max(0,Math.floor(r.x||0)), y0=Math.max(0,Math.floor(r.y||0));
+    const x1=Math.min(gw,x0+Math.max(0,Math.floor(r.w||0))), y1=Math.min(gh,y0+Math.max(0,Math.floor(r.h||0)));
+    for(let y=y0;y<y1;y++) for(let x=x0;x<x1;x++) reservedCells.add(K(x,y));
+  }
   let arrows=level.arrows.map(a=>({id:a.id,points:a.points.map(p=>[...p])}));
   const centroid=(a)=>{ let sx=0,sy=0,n=0; for(const k of getArrowCells(a)){ const [x,y]=k.split(',').map(Number); sx+=x;sy+=y;n++; } return [sx/n,sy/n]; };
   // Reverse arrow i (down↔up / left↔right — same cells, opposite direction) IF the result is still a
@@ -277,7 +316,7 @@ export function rebalanceDirections(level){
         if(dx===-sx && dy===-sy) continue;                              // don't fold back along the body
         const nd = dy>0?'D':dy<0?'U':dx>0?'R':'L'; if(nd===avoid) continue;
         let hx=elbow[0],hy=elbow[1],len=0;
-        while(len<8){ const nx=hx+dx,ny=hy+dy,k=nx+','+ny; if(nx<0||ny<0||nx>=gw||ny>=gh||other.has(k)||keepSet.has(k)) break; hx=nx;hy=ny;len++; }
+        while(len<8){ const nx=hx+dx,ny=hy+dy,k=nx+','+ny; if(nx<0||ny<0||nx>=gw||ny>=gh||other.has(k)||keepSet.has(k)||reservedCells.has(k)) break; hx=nx;hy=ny;len++; }
         if(len<RULES.MIN_HEAD) continue;
         const np=base.concat([[hx,hy]]), na={id:a.id,points:np};
         if(!isSimple(np)||isHeadTurn(na)||selfBlocks(na,gw,gh)||dirOf(na)===avoid) continue;
@@ -347,6 +386,7 @@ export function assess(level){ const s=stats(level), v=[]; const {gridW:gw,gridH
   if(s.emptyRows>RULES.MAX_EMPTY_LINE) v.push(`${Math.round(s.emptyRows*100)}% empty rows`);
   if(s.emptyCols>RULES.MAX_EMPTY_LINE) v.push(`${Math.round(s.emptyCols*100)}% empty cols`);
   for(const a of A) for(const p of a.points) if(!(p[0]>=0&&p[0]<gw&&p[1]>=0&&p[1]<gh)){ v.push('point out of bounds'); break; }
+  { const d=duplicateIds(A); if(d.length) v.push(`duplicate arrow id(s): ${d.slice(0,6).join(', ')}${d.length>6?'…':''} — one tap would delete every arrow sharing an id`); }
   if(!overlapFree(A)) v.push('overlap');
   if(A.some(a=>selfBlocks(a,gw,gh))) v.push('self-blocking arrow');
   if(!A.every(a=>isSimple(a.points))) v.push('self-crossing arrow');
@@ -357,9 +397,15 @@ export function assess(level){ const s=stats(level), v=[]; const {gridW:gw,gridH
 export function refine(level, opts={}){
   // Refill to at least the SOURCE's own density (and never below MIN_GOOD_FILL), capped, so removing
   // bad arrows never leaves emptiness — even a big cleared region gets repacked with turning arrows.
-  const target = Math.min(RULES.FILL_CAP, Math.max(RULES.MIN_GOOD_FILL, stats(level).fill));
-  const f1=autoFix(level, opts); const f2=fillEmptiness(f1.level, target);
-  const f3=rebalanceDirections(f2.level); const a=assess(f3); // rebalanceDirections returns the level directly (not {level})
+  // opts.fillTarget overrides that adaptive target outright (the Mixer packs much denser — a mix seed
+  // is sparse by nature, so the adaptive rule bottomed out at MIN_GOOD_FILL and shipped gappy boards).
+  // opts.fillDeadlineMs raises fillEmptiness's time budget; opts.keepEmpty reserves designer gaps.
+  const target = opts.fillTarget != null
+    ? Math.min(RULES.FILL_CAP, Math.max(0.05, Number(opts.fillTarget)))
+    : Math.min(RULES.FILL_CAP, Math.max(RULES.MIN_GOOD_FILL, stats(level).fill));
+  const f1=autoFix(level, opts);
+  const f2=fillEmptiness(f1.level, target, { deadlineMs: opts.fillDeadlineMs, keepEmpty: opts.keepEmpty });
+  const f3=rebalanceDirections(f2.level, { keepEmpty: opts.keepEmpty }); const a=assess(f3); // rebalanceDirections returns the level directly (not {level})
   return { level:f3, log:{...f1.log,filled:f2.added,fillTarget:+target.toFixed(2)}, ...a }; }
 
 // ── MIXER ── create a NEW level by blending the arrow SHAPES from 2+ source levels, then refining to
@@ -389,6 +435,15 @@ export function mixLevels(sources, opts={}) {
   }
   cands = shuffled(cands);
   let placed = [], occ = new Set(), i = 0;
+  // Designer gaps must be honoured by the SEED pass too, not just the filler — source arrows are laid
+  // down before refine() runs, so without this a mixed board came back with arrows sitting inside the
+  // very rect the designer asked to keep clear. Pre-marking the cells as occupied makes every
+  // placement check below skip them for free.
+  for (const r of (opts.keepEmpty || [])) {
+    const x0 = Math.max(0, Math.floor(r.x || 0)), y0 = Math.max(0, Math.floor(r.y || 0));
+    const x1 = Math.min(gw, x0 + Math.max(0, Math.floor(r.w || 0))), y1 = Math.min(gh, y0 + Math.max(0, Math.floor(r.h || 0)));
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) occ.add(K(x, y));
+  }
   for (const c of cands) {
     if (placed.length >= RULES.MAX_ARROWS) break;
     if (!c.points.every(([x,y]) => x>=0 && y>=0 && x<gw && y<gh)) continue;   // fits the target grid
@@ -402,6 +457,16 @@ export function mixLevels(sources, opts={}) {
     if (!solvable(trial, gw, gh)) continue;                                   // never break solvability
     placed = trial; for (const k of cells) occ.add(k);
   }
-  const r = refine({ gridW: gw, gridH: gh, arrows: placed }, { crop: false }); // fill gaps + vary + gate
+  // PACK IT SOLID. A mix seed only covers whatever source arrows happened to fit, so refine()'s
+  // adaptive target bottomed out at MIN_GOOD_FILL (0.65) — and on a big grid the default 2.5s fill
+  // budget expired long before even that, which is what shipped the gappy, broken-looking boards
+  // ("çıkartılan levelların içerikleri genelde boşluklu"). Aim near FILL_CAP and give the packer real
+  // time (it scales with the cell count), so every grid the mixer uses comes back full of arrows.
+  // opts.fillTarget / opts.keepEmpty let the editor dial density and carve deliberate gaps.
+  const cells = gw * gh;
+  const fillTarget = opts.fillTarget != null ? Number(opts.fillTarget) : RULES.MIX_FILL_TARGET;
+  const fillDeadlineMs = opts.fillDeadlineMs || Math.min(20000, Math.max(4000, Math.round(cells * 7)));
+  const r = refine({ gridW: gw, gridH: gh, arrows: placed },
+    { crop: false, fillTarget, fillDeadlineMs, keepEmpty: opts.keepEmpty }); // fill gaps + vary + gate
   return { ...r, seeded: placed.length };
 }
