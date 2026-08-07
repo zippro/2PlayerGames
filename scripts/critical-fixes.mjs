@@ -13,6 +13,36 @@
  */
 export const FIXES = [
   {
+    id: 'jig-progress-monotonic-save',
+    file: 'src/components/games/JigSort.jsx',
+    mustContain: 'allowRegress',
+    why: "JigArts: saveProgress must be MONOTONIC. Its pointer is clamped against TOTAL_LEVELS in 6+ places and the single persistence effect writes idx verbatim, so ANY clamp reaches disk. TOTAL_LEVELS resets to the BUNDLED value every process start (the OTA manifest is an unawaited fetch that loses the race to mount, and never arrives offline), and setTotalLevels accepts any 1..5000 from the manifest -- so a campaign that grows OTA, or one bad manifest publish, would reset every player past it.",
+  },
+  {
+    id: 'jig-progress-heal-from-completed',
+    file: 'src/components/games/JigSort.jsx',
+    mustContain: 'function healCurrent',
+    why: 'JigArts: loadProgress must heal `current` upward from `completed` (1-based ids vs 0-based index) -- the only thing that repairs an already-damaged save, since `completed` is never clamped.',
+  },
+  {
+    id: 'jigdrop-progress-monotonic-save',
+    file: 'src/components/games/JigDrop.jsx',
+    mustContain: 'allowRegress',
+    why: "JigDrop: saveProgress must be MONOTONIC. Boot does start = Math.min(p.current, TOTAL_LEVELS - 1) -> setIdx(start), and the persistence effect then writes current: idx -- the clamp reached disk ON THE HOME SCREEN, no win needed. TOTAL_LEVELS is a live binding (setCatalogueSize from the async OTA manifest, plus the RC difficulty-plan override) and genuinely shrank 222 -> 215 when duplicate source art was removed.",
+  },
+  {
+    id: 'jigdrop-progress-heal-from-completed',
+    file: 'src/components/games/JigDrop.jsx',
+    mustContain: 'function healCurrent',
+    why: 'JigDrop: loadProgress must heal `current` upward from `completed` so players damaged by a previously shipped clamp recover on next launch.',
+  },
+  {
+    id: 'vault-mirror-never-lowers-pointer',
+    file: 'src/lib/progressVault.js',
+    mustContain: 'theirCur > mineCur',
+    why: "The native vault mirror's monotonic guard compared only completed.length -- a save whose `current` was clamped down but whose completed[] was untouched has an EQUAL count, so it overwrote the vault's good pointer 1.2s later, defeating the backup that should have healed it. The guard must cover the POINTER too.",
+  },
+  {
     id: 'progress-monotonic-save',
     file: 'src/components/games/ArrowPuzzle.jsx',
     mustContain: 'allowRegress',
