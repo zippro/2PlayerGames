@@ -13,6 +13,30 @@
  */
 export const FIXES = [
   {
+    id: 'progress-monotonic-save',
+    file: 'src/components/games/ArrowPuzzle.jsx',
+    mustContain: 'allowRegress',
+    why: "saveProgress must be MONOTONIC: it may never lower the persisted `unlocked` unless the caller explicitly passes allowRegress (Reset Levels/test paths). 2026-08-08 live incident: a level-915 player was permanently sawed to 892 by a clamp that persisted against a transiently-stale level count (evicted pack cache -> old bundle active at mount). Port healUnlocked + saveProgress(p,{allowRegress}) from Arrow.",
+  },
+  {
+    id: 'progress-heal-from-completed',
+    file: 'src/components/games/ArrowPuzzle.jsx',
+    mustContain: 'function healUnlocked',
+    why: 'loadProgress must self-heal `unlocked` upward from the completed map (finishing level N proves N existed) — this is what retroactively repairs players already damaged by any past regression.',
+  },
+  {
+    id: 'no-persisted-count-clamp',
+    file: 'src/components/games/ArrowPuzzle.jsx',
+    mustNotContain: 'const next = { ...prev, unlocked: cnt }; saveProgress(next)',
+    why: "FORBIDDEN: persisting `unlocked` clamped to getLevelCount(). The active level set is resolved bundled-first, so the count is transiently the STALE SMALLER campaign whenever the pack cache is missing (WebView quota/eviction) — persisting a clamp against it destroys real progress. Clamp at RENDER time only (effUnlocked).",
+  },
+  {
+    id: 'win-cap-never-regresses',
+    file: 'src/components/games/ArrowPuzzle.jsx',
+    mustNotContain: 'next.unlocked = Math.min(_cap, Math.max(next.unlocked',
+    why: 'FORBIDDEN: min-outside-max in the win handler. With a stale small set active, winning ANY level rewrote unlocked to the stale count. Correct form caps the increment only: Math.max(next.unlocked, Math.min(_cap, won + 1)).',
+  },
+  {
     id: 'sound-resume-any-non-running',
     file: 'src/lib/sounds.js',
     mustContain: "!== 'running'",
