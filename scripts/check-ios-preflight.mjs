@@ -13,7 +13,9 @@
  * Bypass for experiments only: SKIP_IOS_PREFLIGHT=1
  */
 import { readFileSync, existsSync } from 'fs';
-import { resolve } from 'path';
+import { resolve, join } from 'path';
+import { createSign } from 'crypto';
+import { homedir } from 'os';
 
 const ROOT = resolve(process.argv[2] || process.cwd());
 if (process.env.SKIP_IOS_PREFLIGHT === '1') { console.log('⏭  iOS preflight skipped (SKIP_IOS_PREFLIGHT=1)'); process.exit(0); }
@@ -104,8 +106,52 @@ if (capBundle && mv) {
       if (cmp(mv, live) < 0) fail(`MARKETING_VERSION ${mv} is BEHIND the live App Store version ${live}`);
       else if (cmp(mv, live) === 0) warns.push(`MARKETING_VERSION ${mv} EQUALS the live App Store version — fine for a re-upload of the same version (bump the build number), wrong for a new release`);
       else pass(`version ${mv} ahead of live ${live}`);
-    } else warns.push('app not found on the App Store (unpublished?) — version check skipped');
+    } else warns.push('app not found on the App Store (unpublished?) — public-store version check skipped');
   } catch { warns.push('App Store lookup unavailable (offline?) — version check skipped'); }
+}
+
+// 6b ── …AND ahead of every TESTFLIGHT train (the check that was missing) ─────────
+// The public-store lookup above returns nothing for an app that has never been released, so for
+// TestFlight-only apps it silently skipped — and a build uploaded with a LOWER MARKETING_VERSION
+// than a train already in TestFlight is accepted by Apple, processes fine, reports "VALID"… and is
+// BURIED: testers keep seeing the older, higher-numbered train as the newest.
+// 2026-08-08: JigDrop's fix went out as 1.0.24 while TestFlight already had 1.0.25 from a week
+// earlier, so every tester kept running the BUGGY build while every signal said the upload
+// succeeded. Never trust "uploaded" as "visible" — compare against the trains.
+if (mv) {
+  const KEY_ID = process.env.ASC_KEY_ID || '2QK527B9FG';
+  const ISSUER = process.env.ASC_ISSUER_ID || '562d992d-3046-4a18-84fa-563ace2b32e6';
+  const keyPath = [join(homedir(), '.appstoreconnect/private_keys', `AuthKey_${KEY_ID}.p8`),
+                   join(homedir(), '.private_keys', `AuthKey_${KEY_ID}.p8`)].find(existsSync);
+  const appId = (mobile.match(/iosAppId:\s*'(\d+)'/) || [])[1];
+  if (!keyPath || !appId) {
+    warns.push('TestFlight train check skipped (no ASC key or app id) — verify manually that MARKETING_VERSION exceeds every TestFlight train');
+  } else {
+    try {
+      const b64u = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+      const now = Math.floor(Date.now() / 1000);
+      const h = b64u({ alg: 'ES256', kid: KEY_ID, typ: 'JWT' });
+      const pl = b64u({ iss: ISSUER, iat: now, exp: now + 600, aud: 'appstoreconnect-v1' });
+      const sg = createSign('SHA256'); sg.update(`${h}.${pl}`); sg.end();
+      const der = sg.sign(readFileSync(keyPath, 'utf8'));
+      let o = 2; if (der[1] & 0x80) o = 2 + (der[1] & 0x7f);
+      const rl = der[o + 1]; const rr = der.slice(o + 2, o + 2 + rl);
+      const so = o + 2 + rl; const sl = der[so + 1]; const ss = der.slice(so + 2, so + 2 + sl);
+      const p32 = (b) => { b = Buffer.from(b); while (b.length > 32 && b[0] === 0) b = b.slice(1); while (b.length < 32) b = Buffer.concat([Buffer.from([0]), b]); return b; };
+      const jwt = `${h}.${pl}.${Buffer.concat([p32(rr), p32(ss)]).toString('base64url')}`;
+      const res = await fetch(`https://api.appstoreconnect.apple.com/v1/preReleaseVersions?filter[app]=${appId}&limit=50`,
+        { headers: { Authorization: `Bearer ${jwt}` }, signal: AbortSignal.timeout(12000) });
+      const jj = await res.json();
+      const cmpv = (a, b) => { const A = String(a).split('.').map(Number), B = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((A[i] || 0) > (B[i] || 0)) return 1; if ((A[i] || 0) < (B[i] || 0)) return -1; } return 0; };
+      const trains = (jj.data || []).map((d) => d.attributes.version).filter(Boolean);
+      if (!trains.length) pass('no existing TestFlight trains');
+      else {
+        const top = trains.reduce((m, v) => (cmpv(v, m) > 0 ? v : m), '0.0.0');
+        if (cmpv(mv, top) > 0) pass(`version ${mv} ahead of every TestFlight train (highest ${top})`);
+        else fail(`MARKETING_VERSION ${mv} is NOT above the highest TestFlight train ${top} — the upload would be BURIED (testers would keep seeing ${top}). Bump above ${top}.`);
+      }
+    } catch (e) { warns.push(`TestFlight train check unavailable (${String(e.message).slice(0, 40)}) — verify manually`); }
+  }
 }
 
 // ── report ──────────────────────────────────────────────────────────────────────
