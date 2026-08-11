@@ -1,0 +1,13 @@
+{
+  "_comment": "cell index -> mood, per source sheet. Labelled by reading the extracted contact sheets in arrowadmin/admin/followrabbits-data/bunny-cells (regenerate with --cells-only). Every sheet shares the same first 14: idle wink laugh surprised sad angry love cool sleep confused star tongue content cry.",
+  "blue":     {"0":"idle","1":"wink","2":"laugh","3":"surprised","4":"sad","5":"angry","6":"love","7":"cool","8":"sleep","9":"confused","10":"star","11":"tongue","12":"content","13":"cry","14":"angry","15":"carrot"},
+  "darkblue": {"0":"idle","1":"wink","2":"laugh","3":"surprised","4":"sad","5":"angry","6":"love","7":"cool","8":"sleep","9":"confused","10":"star","11":"tongue","12":"content","13":"cry","14":"angry","15":"carrot"},
+  "gray":     {"0":"idle","1":"wink","2":"laugh","3":"surprised","4":"sad","5":"angry","6":"love","7":"cool","8":"sleep","9":"confused","10":"star","11":"tongue","12":"content","13":"cry","14":"laugh","15":"kiss","16":"neutral","17":"blanket","18":"angry","19":"carrot"},
+  "green":    {"0":"idle","1":"wink","2":"laugh","3":"surprised","4":"sad","5":"angry","6":"love","7":"cool","8":"sleep","9":"confused","10":"star","11":"tongue","12":"content","13":"cry","14":"laugh","15":"kiss","16":"neutral","17":"blanket","18":"angry","19":"carrot"},
+  "orange":   {"0":"idle","1":"wink","2":"laugh","3":"surprised","4":"sad","5":"angry","6":"love","7":"cool","8":"sleep","9":"confused","10":"star","11":"tongue","12":"content","13":"cry","14":"laugh","15":"kiss","16":"neutral","17":"blanket","18":"angry","19":"carrot"},
+  "pink":     {"0":"idle","1":"wink","2":"laugh","3":"surprised","4":"sad","5":"angry","6":"love","7":"cool","8":"sleep","9":"confused","10":"star","11":"tongue","12":"content","13":"cry","14":"angry","15":"carrot"},
+  "purple":   {"0":"idle","1":"wink","2":"laugh","3":"surprised","4":"sad","5":"angry","6":"love","7":"cool","8":"sleep","9":"confused","10":"star","11":"neutral","12":"content","13":"cry","14":"tongue","15":"carrot"},
+  "white":    {"0":"idle","1":"wink","2":"laugh","3":"surprised","4":"sad","5":"angry","6":"love","7":"cool","8":"sleep","9":"confused","10":"star","11":"neutral","12":"content","13":"cry","14":"tongue","15":"carrot"},
+  "yellow":   {"0":"idle","1":"wink","2":"laugh","3":"surprised","4":"sad","5":"angry","6":"love","7":"cool","8":"sleep","9":"confused","10":"star","11":"tongue","12":"content","13":"cry","14":"laugh","15":"kiss","16":"neutral","17":"blanket","18":"angry","19":"carrot"},
+  "red":      {"0":"idle","1":"wink","2":"laugh","3":"surprised","4":"sad","5":"angry","6":"love","7":"cool","8":"sleep","9":"confused","10":"star","11":"tongue","12":"content","13":"cry","14":"laugh","15":"kiss"}
+}
