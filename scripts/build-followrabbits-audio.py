@@ -41,6 +41,7 @@ PICKS = {
     'ice':   ('icebreak', 48, None),
     'lock':  ('Mechanical, Lock, Padlock, Open, Close SND20222 1', 48, None),
     'bomb':  ('BombExplode', 48, None),
+    'land':  ('Landing', 48, None),                                     # gravity-mode thud
     'win':   ('Win Sound', 48, None),
     'lose':  ('UI_gamefailed', 40, 3.0),
     'music': ('Gameplay', 32, None),                                    # the in-game music loop (40 s)

@@ -31,9 +31,9 @@ PALETTE = {
 # ear layer around the ear BASE (bottom-center of its bbox); inner-pink ears get
 # the same transform so they stay seated inside.
 SKINS = {
-    'cat':   (0.72, 0.58, 8,   6),    # short perky ears
+    'cat':   (0.55, 0.42, 16,  8),    # short pointy ears — clearly not a rabbit
     'bear':  (0.78, 0.40, 0,   4),    # round nubs
-    'mouse': (1.35, 0.62, 0,   2),    # big round discs
+    'mouse': (1.95, 0.52, 0,   0),    # huge round discs
     'dog':   (0.78, 0.85, -62, 30),   # floppy — folded down beside the head
 }
 
