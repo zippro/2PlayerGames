@@ -176,7 +176,7 @@ for i, (cname, hexc) in enumerate(order):
 
 skins = json.load(open(OUT)) if os.path.exists(OUT) else {}
 skins['cats'] = frames
-skins['cats']['scale'] = 1.35                     # "big cats" on the board
+skins['cats']['scale'] = 1.0                      # snug fit; the studio can override per ad
 json.dump(skins, open(OUT, 'w'))
 sz = sum(len(u) for k, v in frames.items() if k != 'scale' for u in v.values())
 print(f'✓ cats skin — 22 frames · {sz // 1024} KB · skins.json {os.path.getsize(OUT) // 1024} KB')
