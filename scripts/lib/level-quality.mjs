@@ -22,15 +22,50 @@ const { getArrowCells, getEscapeDir, canArrowEscape } = require('../../lib/arrow
 
 export const RULES = {
   MIN_HEAD: 2,         // a TURNING arrow's last segment must be >= this (zero 1-cell head-turns)
-  MIN_KEEP_LEN: 4,     // every FINAL arrow must span >= this many cells. Short arrows (1-grid stubs,
+  MIN_KEEP_LEN: 2,     // 2-cell arrows are LEGITIMATE — 8% of the hand-made 701-900 arrows are
+                       //   2-3 cells. The old 4 flagged the studio's own 100%-dense levels.
                        //   2-3 cell nubs) are DELETED and REPLACED with fresh long turning arrows —
                        //   never nudged "one grid longer" (which still leaves a stub).
   ONE_CELL_MAX: 0,     // implied by MIN_KEEP_LEN — zero 1-cell arrows
   FILL_TARGET: 0.40,   // fallback density target (refine() overrides this ADAPTIVELY to the source's
                        //   own density, capped at FILL_CAP, so fixing a level never adds emptiness)
-  FILL_CAP: 0.88,      // hard ceiling; refine() aims at max(source density, MIN_GOOD_FILL) under this
-  MIN_GOOD_FILL: 0.65, // even a sparse source gets filled up to at least this (no emptiness)
-  FILL_MIN_LEN: 4,     // generated fill arrows are LONG (>= this); the walk varies lengths well above it
+  FILL_CAP: 1.00,      // 100% IS reachable — 159 shipped levels already are, and the mask/snake
+                       //   generator hits it reliably. The old 0.88 ceiling capped good levels.
+  MIN_GOOD_FILL: 0.80, // measured: the hand-made 701-900 band averages 96% and the campaign
+                       //   median is 83%. 0.65 passed levels that read as empty.
+  FILL_MIN_LEN: 3,     // fill arrows must VARY, not all be long. Measured over 13,796 hand-made
+                       //   arrows: 8% are 2-3 cells, 54% are 4-10, 10% are 23-60 (mean 11.9,
+                       //   sd 10.3). A uniform length is what makes a board read as wallpaper.
+  LEN_SD_MIN: 6,       // a level whose arrow lengths barely vary is REJECTED as monotonous
+  LEN_MAX_MIN: 20,     // at least one long arrow must cross the board
+  STRAIGHT_SHARE: [0.10, 0.28], // 0-bend arrows: hand-made run 17.3%. Banning them entirely
+                       //   cost 12 points of density and made every board look the same.
+  SHAPE_FAMILY_MAX: 0.26, // no single turn-pattern (e.g. 'LL') may exceed this share; the
+                       //   rejected batch had 31% U-shapes and read as a repeating texture.
+  SPIRAL_SHARE_MIN: 0.12, // arrows that wrap around themselves (LLL/RRR): hand-made 23.5%
+  // ── THE ZIGZAG RULE ──────────────────────────────────────────────────────
+  // Length and bend COUNT can both match the hand-made boards while the level
+  // still reads as machine texture. The tell is how far an arrow runs straight
+  // BEFORE it turns. Measured over the hand-made 701-1000 band: 41.3% of all
+  // polyline segments are a single cell, mean straight run 2.49 cells. A board
+  // that goes much past that is an arrow changing direction almost every cell —
+  // it curls into itself in a tiny space instead of making a long sweeping
+  // stroke, which is the single most common complaint about generated levels.
+  // Thresholds are the 95th percentile of the hand-made 701-1000 band measured
+  // SEPARATELY for each board type, so a real hand-made level almost never trips
+  // this and only a genuine outlier does.
+  SEG1_MAX: 0.45,      // full-rectangle boards: hand-made median 38%, p95 45%
+  SEG1_MAX_FIGURE: 0.62, // silhouette boards (moon, walking man, cross...) run higher
+                       //   by nature — a narrow limb has no room for a long straight
+                       //   run. Hand-made median 42%, p95 61%. A looser bar, not a pass.
+  MEAN_SEG_MIN: 2.00,  // mean straight run in cells (hand-made mean 2.49, p05 2.06)
+  // The straight-run length distribution of the hand-made boards (1,2,3..8+ cells), measured over
+  // 86,817 segments in the 701-1000 band. Reference for the checks above and for tuning SEG_LONG_P —
+  // do NOT sample it directly to build arrows, see drawSeg() for why that measured worse.
+  SEG_WEIGHTS: [0.413, 0.258, 0.144, 0.075, 0.040, 0.021, 0.014, 0.035],
+  SEG_LONG_P: 0.12,    // chance a run goes LONG (6+ cells) when there is room. Hand-made: 7.0% of
+                       //   segments are 6+. Tuned above that because a fill only rarely HAS the room,
+                       //   so asking more often lands on the measured share. Verify with LQ_bench.
   MIN_FILL: 0.24,      // reject if still below this after filling (couldn't be made dense enough)
   MIX_FILL_TARGET: 0.92, // Mixer default density — mixed boards must come out PACKED, not gappy
                        //   (the adaptive rule used to bottom out at MIN_GOOD_FILL and look broken)
@@ -136,6 +171,23 @@ function tryL(ex,ey,d1,d2,gw,gh,occ){
   return { points:[[ex,ey],[cx,cy],[hx,hy]] };
 }
 function shuffled(a){ a=a.slice(); for(let i=a.length-1;i>0;i--){ const j=Math.floor(Math.random()*(i+1)); [a[i],a[j]]=[a[j],a[i]]; } return a; }
+// Draw a straight-run length in [lo,hi].
+// NOT a straight sample of RULES.SEG_WEIGHTS — that was tried and measured WORSE (mean 1.98 vs the
+// uniform draw's 2.14). The hand-made 41% one-cell share is what those boards look like when long
+// runs are AVAILABLE; replaying that shape inside a cramped fill just truncates to short runs.
+// What the fill was actually missing is the tail: the 7% of hand-made segments that run 6+ cells and
+// give a board its long sweeping strokes. So: plain spread over the room available, plus that tail.
+function drawSeg(lo,hi){
+  if(hi<=lo) return lo;
+  if(hi>=6 && Math.random()<RULES.SEG_LONG_P) return 6+Math.floor(Math.random()*(hi-5));
+  const top=Math.max(lo,Math.min(hi,5));
+  return lo+Math.floor(Math.random()*(top-lo+1));
+}
+// How far a walk could travel from (x,y) in direction d before hitting a wall or a used cell.
+function roomFor(x,y,d,gw,gh,occ,used){ let n=0,cx=x,cy=y;
+  while(true){ const nx=cx+d[0],ny=cy+d[1],k=K(nx,ny);
+    if(nx<0||ny<0||nx>=gw||ny>=gh||occ.has(k)||used.has(k)) break; cx=nx;cy=ny;n++; }
+  return n; }
 // A self-avoiding orthogonal WALK: 2–4 segments, each PERPENDICULAR to the previous (so every
 // segment is a TURN), each a RANDOM length. The head segment is ≥2 with a clear escape ray. This is
 // how the "hard points" the trace couldn't read get filled — with zigzag arrows that turn different
@@ -149,13 +201,18 @@ function tryWalk(sx,sy,gw,gh,occ,requireRay=true,segCap=5){
       const isHead=(s===nseg-1);
       const cand=prev ? DIRS.filter(d=>d[0]*prev[0]+d[1]*prev[1]===0) : DIRS;  // perpendicular ⇒ a turn
       let stepped=false;
-      for(const d of shuffled(cand)){
-        let maxStep=0,cx=x,cy=y;
-        while(true){ const nx=cx+d[0],ny=cy+d[1],k=K(nx,ny); if(nx<0||ny<0||nx>=gw||ny>=gh||occ.has(k)||used.has(k)) break; cx=nx;cy=ny;maxStep++; }
+      // Turn toward the side that has ROOM. Taking the first direction that merely fits is what makes
+      // an arrow change direction almost every cell in tight space — the defect players read as the
+      // arrow "curling into itself". Roomiest first, with a 1-in-4 swap so boards keep some variety.
+      const ranked=shuffled(cand).map(d=>({d, room:roomFor(x,y,d,gw,gh,occ,used)})).sort((a,b)=>b.room-a.room);
+      if(ranked.length>1 && Math.random()<0.25){ const t=ranked[0]; ranked[0]=ranked[1]; ranked[1]=t; }
+      for(const {d,room:maxStep} of ranked){
         const minStep=isHead?RULES.MIN_HEAD:1;
         if(maxStep<minStep) continue;
-        const cap=Math.min(maxStep, isHead?Math.min(4,segCap):segCap);
-        const len=minStep+Math.floor(Math.random()*(cap-minStep+1));     // random length ⇒ variety
+        // segCap is a floor on ambition now, not a hard ceiling: the long runs live past it and they
+        // are what give a board its sweeping strokes. drawSeg keeps them as rare as the hand-made ones.
+        const cap=Math.min(maxStep, isHead?Math.min(6,segCap+1):segCap+4);
+        const len=drawSeg(minStep, cap);                                 // hand-made length spread
         let ex=x,ey=y; for(let i=0;i<len;i++){ ex+=d[0]; ey+=d[1]; }
         // requireRay: head's escape ray must be clear NOW (immediately escapable). When false (pocket
         // pass) we skip it and let the caller's solvable() gate decide — the arrow escapes LATER.
@@ -371,7 +428,17 @@ export function stats(level){ const {gridW:gw,gridH:gh,arrows}=level; const dirs
     oneCell:arrows.filter(isOneCell).length, headTurns:arrows.filter(isHeadTurn).length,
     shortArrows:arrows.filter(a=>totalLen(a.points)<RULES.MIN_KEEP_LEN).length,
     minLen:arrows.length?Math.min(...arrows.map(a=>totalLen(a.points))):0,
-    avgLen:arrows.length?+(arrows.reduce((s,a)=>s+totalLen(a.points),0)/arrows.length).toFixed(1):0 };
+    avgLen:arrows.length?+(arrows.reduce((s,a)=>s+totalLen(a.points),0)/arrows.length).toFixed(1):0,
+    ...segStats(arrows) };
+}
+
+// Straight-run statistics: how long an arrow travels before it turns. seg1 is the
+// share of polyline segments only one cell long — the zigzag number. See SEG1_MAX.
+function segStats(arrows){ let one=0,tot=0,sum=0;
+  for(const a of arrows){ const p=a.points;
+    for(let i=1;i<p.length;i++){ const n=Math.abs(p[i][0]-p[i-1][0])+Math.abs(p[i][1]-p[i-1][1]);
+      if(n>0){ tot++; sum+=n; if(n===1)one++; } } }
+  return { seg1: tot?+(one/tot).toFixed(3):0, meanSeg: tot?+(sum/tot).toFixed(2):0 };
 }
 
 // ── strict gate ──
@@ -385,6 +452,36 @@ export function assess(level){ const s=stats(level), v=[]; const {gridW:gw,gridH
   if(s.fill<RULES.MIN_FILL) v.push(`too empty — ${Math.round(s.fill*100)}% filled (min ${Math.round(RULES.MIN_FILL*100)}%)`);
   if(s.emptyRows>RULES.MAX_EMPTY_LINE) v.push(`${Math.round(s.emptyRows*100)}% empty rows`);
   if(s.emptyCols>RULES.MAX_EMPTY_LINE) v.push(`${Math.round(s.emptyCols*100)}% empty cols`);
+  // VARIETY CHECKS — a level can pass every rule above and still read as wallpaper. These are the
+  // properties that separate the hand-made boards from a uniform machine fill (measured over the
+  // 701-900 band: length sd 10.3, 17.3% straight, no turn-family above ~12%, 23.5% self-wrapping).
+  { const L=A.map(a=>getArrowCells(a).size);
+    const mean=L.reduce((x,y)=>x+y,0)/Math.max(1,L.length);
+    const sd=Math.sqrt(L.reduce((x,y)=>x+(y-mean)**2,0)/Math.max(1,L.length));
+    if(L.length>=12 && sd<RULES.LEN_SD_MIN*0.6 && Math.max(...L)<RULES.LEN_MAX_MIN*1.6)
+      v.push(`monotonous — every arrow is about the same length (spread ${sd.toFixed(1)}, min ${RULES.LEN_SD_MIN}); mix short 2-4 cell pieces with long 20+ cell runs`);
+    if(L.length>=12 && Math.max(...L)<RULES.LEN_MAX_MIN)
+      v.push(`no long arrow — the longest is ${Math.max(...L)} cells (want at least ${RULES.LEN_MAX_MIN}); a board needs a few big runs to give it shape`);
+    // ZIGZAG — arrows that change direction almost every cell. A silhouette board
+    // (fill well under 100%) gets the looser bar: a narrow limb cannot hold a long run.
+    { const isFigure=s.fill<0.99, cap=isFigure?RULES.SEG1_MAX_FIGURE:RULES.SEG1_MAX;
+      if(L.length>=8 && s.seg1>cap)
+        v.push(`zigzag — ${Math.round(s.seg1*100)}% of segments are a single cell (max ${Math.round(cap*100)}%${isFigure?' for a figure board':''}); arrows curl into themselves instead of running straight before they turn`);
+      if(L.length>=8 && s.meanSeg<RULES.MEAN_SEG_MIN && !isFigure)
+        v.push(`straight runs too short — ${s.meanSeg} cells between turns (min ${RULES.MEAN_SEG_MIN}, hand-made 2.49)`); }
+    const turnsOf=(a)=>{const p=a.points,t=[];for(let i=1;i<p.length-1;i++){const d1=[Math.sign(p[i][0]-p[i-1][0]),Math.sign(p[i][1]-p[i-1][1])],d2=[Math.sign(p[i+1][0]-p[i][0]),Math.sign(p[i+1][1]-p[i][1])];t.push(d1[0]*d2[1]-d1[1]*d2[0]>0?'R':'L');}return t.join('');};
+    const T=A.map(turnsOf);
+    const straight=T.filter(t=>t==='').length/Math.max(1,T.length);
+    if(L.length>=12 && straight>RULES.STRAIGHT_SHARE[1])
+      v.push(`too many straight arrows — ${Math.round(straight*100)}% (max ${Math.round(RULES.STRAIGHT_SHARE[1]*100)}%)`);
+    const fam={}; for(const t of T) fam[t]=(fam[t]||0)+1;
+    const worst=Object.entries(fam).filter(([k])=>k!=='').sort((a,b)=>b[1]-a[1])[0];
+    if(L.length>=12 && worst && worst[1]/T.length>RULES.SHAPE_FAMILY_MAX)
+      v.push(`repetitive — ${Math.round(100*worst[1]/T.length)}% of arrows are the same '${worst[0]}' shape (max ${Math.round(RULES.SHAPE_FAMILY_MAX*100)}%); vary the turn patterns`);
+    const spiral=T.filter(t=>/LLL|RRR/.test(t)).length/Math.max(1,T.length);
+    if(L.length>=20 && spiral<RULES.SPIRAL_SHARE_MIN)
+      v.push(`too plain — only ${Math.round(spiral*100)}% of arrows wrap around themselves (want ${Math.round(RULES.SPIRAL_SHARE_MIN*100)}%+ spiralling shapes)`);
+  }
   for(const a of A) for(const p of a.points) if(!(p[0]>=0&&p[0]<gw&&p[1]>=0&&p[1]<gh)){ v.push('point out of bounds'); break; }
   { const d=duplicateIds(A); if(d.length) v.push(`duplicate arrow id(s): ${d.slice(0,6).join(', ')}${d.length>6?'…':''} — one tap would delete every arrow sharing an id`); }
   if(!overlapFree(A)) v.push('overlap');
