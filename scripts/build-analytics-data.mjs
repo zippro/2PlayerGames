@@ -34,7 +34,8 @@ const argv = process.argv.slice(2);
 const opt = (n, d) => { const i = argv.indexOf('--' + n); return i >= 0 ? argv[i + 1] : d; };
 const PROJECT = process.env.ARROW_BQ_PROJECT || 'arrow-sort-out';
 const DAYS = parseInt(opt('days', '30'), 10) || 30;
-const MAX_GB = parseFloat(opt('max-gb', '5')) || 5;             // hard per-query cost cap (BigQuery refuses to scan more)
+const MAX_GB = parseFloat(opt('max-gb', '16')) || 16;           // hard per-query cost cap (BigQuery refuses to scan more; 5→8 2026-07: event volume grew past 5GB/scan;
+                                                                //   8→16 2026-08: reading intraday for days the daily export missed adds ~50% to the scan)
 const MAX_KEY = process.env.ARROW_MAX_REPORT_KEY || opt('max-key', '');   // AppLovin MAX Report Key → live revenue
 const MAX_PACKAGE = process.env.ARROW_MAX_PACKAGE || opt('package', 'com.arrow.sortout');  // Arrow-only by default; --package all = whole MAX account
 const dry = argv.includes('--dry');
@@ -77,18 +78,68 @@ const T = `\`${PROJECT}.${DATASET}.events_*\``;            // daily tables (even
 const FROM = (opt('from', '') || '').replace(/-/g, '');
 const TO = (opt('to', '') || '').replace(/-/g, '');
 const RANGE = FROM && TO;
-// date window as _TABLE_SUFFIX bounds (YYYYMMDD). Include intraday too via a UNION-friendly wildcard.
-const SUF = RANGE
-  ? `_TABLE_SUFFIX BETWEEN '${FROM}' AND '${TO}'`
-  : `_TABLE_SUFFIX BETWEEN FORMAT_DATE('%Y%m%d', DATE_SUB(CURRENT_DATE(), INTERVAL ${DAYS} DAY)) AND FORMAT_DATE('%Y%m%d', CURRENT_DATE())`;
-// Fresh variant (lower bound only): "intraday_YYYYMMDD" sorts AFTER any digit suffix, so >= keeps
-// today's partial (intraday) table too. Used for the 3-day-churn window, where an up-to-the-minute
-// "now" is what decides who has truly been gone 3 days. The daily-only SUF stays for the time-series
-// charts (so today's partial day can't dip the DAU/revenue line). For an explicit range we bound it
-// to [from,to] so the churn is measured strictly within the chosen window.
-const SUF_FRESH = RANGE
-  ? `_TABLE_SUFFIX BETWEEN '${FROM}' AND '${TO}'`
-  : `_TABLE_SUFFIX >= FORMAT_DATE('%Y%m%d', DATE_SUB(CURRENT_DATE(), INTERVAL ${DAYS} DAY))`;
+// ── which event tables to read ────────────────────────────────────────────────
+// A `_TABLE_SUFFIX BETWEEN 'YYYYMMDD' AND 'YYYYMMDD'` bound silently drops every intraday table,
+// because "intraday_20260812" sorts after any all-digit suffix. That is harmless while Firebase is
+// consolidating each day into events_YYYYMMDD — you lose only today's partial day, which is what the
+// charts want. It is NOT harmless when consolidation stops: the daily tables ended at 20260811 while
+// events kept streaming into intraday, and the dashboard silently froze a week behind with no error.
+//
+// So resolve the tables explicitly instead of bounding a range: for each day in the window take the
+// daily table, and fall back to that day's intraday table only when the daily one does not exist. No
+// date is ever read from both, so there is nothing to de-duplicate.
+function listEventTables() {
+  const out = execSync(
+    `bq ls --project_id=${PROJECT} --max_results=100000 --format=json ${PROJECT}:${DATASET}`,
+    { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  const rows = JSON.parse(out || '[]');
+  const ids = rows.map((r) => (r.tableReference && r.tableReference.tableId) || '');
+  const daily = new Set(), intraday = new Set();
+  for (const id of ids) {
+    let m = /^events_(\d{8})$/.exec(id);           if (m) { daily.add(m[1]); continue; }
+    m = /^events_intraday_(\d{8})$/.exec(id);      if (m) intraday.add(m[1]);
+  }
+  return { daily, intraday };
+}
+const ymd = (d) => d.toISOString().slice(0, 10).replace(/-/g, '');
+function windowDates() {
+  const days = [];
+  if (RANGE) {
+    const p = (v) => new Date(Date.UTC(+v.slice(0, 4), +v.slice(4, 6) - 1, +v.slice(6, 8)));
+    for (let d = p(FROM); ymd(d) <= TO; d = new Date(d.getTime() + 864e5)) days.push(ymd(d));
+  } else {
+    const now = new Date();
+    for (let i = DAYS; i >= 0; i--) days.push(ymd(new Date(now.getTime() - i * 864e5)));
+  }
+  return days;
+}
+const TODAY = ymd(new Date());
+const { daily: DAILY_T, intraday: INTRA_T } = listEventTables();
+// `freshest` = include today's partial table (used for the 3-day-churn "now").
+// otherwise    = exclude today, so a half-finished day cannot dip the DAU / revenue line.
+function suffixesFor(freshest) {
+  const picked = [];
+  for (const d of windowDates()) {
+    if (!freshest && d === TODAY) continue;
+    if (DAILY_T.has(d)) picked.push(d);
+    else if (INTRA_T.has(d)) picked.push('intraday_' + d);
+  }
+  return picked;
+}
+const suffixList = (freshest) => {
+  const s = suffixesFor(freshest);
+  return s.length ? `_TABLE_SUFFIX IN (${s.map((x) => `'${x}'`).join(',')})` : 'FALSE';
+};
+const SUF = suffixList(false);
+const SUF_FRESH = suffixList(true);
+{
+  const used = suffixesFor(true);
+  const gap = used.filter((x) => x.startsWith('intraday_')).map((x) => x.slice(9));
+  if (gap.length > 1) {
+    console.warn(`! ${gap.length} day(s) have no consolidated table and are being read from intraday: ${gap.join(', ')}`);
+    console.warn('  Firebase → BigQuery daily export looks broken. Check Firebase console → Integrations → BigQuery.');
+  }
+}
 console.log(RANGE ? `Dataset ${DATASET} · ${FROM}–${TO} · project ${PROJECT}` : `Dataset ${DATASET} · last ${DAYS} days · project ${PROJECT}`);
 
 // ── queries — wrapped in buildData(PLAT) so we run the SAME set per platform.
@@ -101,7 +152,7 @@ function buildData(PLAT) {
   // dashboard label; event counts would double-count restarts and distort churn). fails = attempts.
   const levelsRows = bq(`
     WITH per_level AS (
-      SELECT (SELECT value.int_value FROM UNNEST(event_params) WHERE key='level') AS level,
+      SELECT (SELECT COALESCE(value.int_value, CAST(value.double_value AS INT64)) FROM UNNEST(event_params) WHERE key='level') AS level,
         COUNT(DISTINCT IF(event_name='level_start',    user_pseudo_id, NULL)) AS starts,
         COUNT(DISTINCT IF(event_name='level_complete', user_pseudo_id, NULL)) AS completes,
         COUNTIF(event_name='level_fail') AS fails
@@ -115,12 +166,38 @@ function buildData(PLAT) {
       GREATEST(0, ROUND(100*(1 - SAFE_DIVIDE(LEAD(starts) OVER (ORDER BY level), starts)), 1)) AS churnPct
     FROM per_level WHERE level IS NOT NULL ORDER BY level`);
 
+  // ── UNINSTALLS PER LEVEL ──────────────────────────────────────────────────────────────────────
+  // ANDROID ONLY: `app_remove` is fired by Play Services after the app is gone — Apple reports no
+  // equivalent, so iOS uninstalls are invisible and these rates are Android-share only. The event
+  // also carries NO level (the game is already uninstalled when it fires), so the level is derived:
+  // the last level_start the player logged BEFORE their uninstall. That is "where they gave up".
+  // Play can report an uninstall days late, so the most recent days under-count — read the shape,
+  // not the last bar.
+  const uninstallRows = bq(`
+    WITH ev AS (
+      SELECT user_pseudo_id, event_name, event_timestamp,
+             (SELECT COALESCE(p.value.int_value, CAST(p.value.double_value AS INT64))
+              FROM UNNEST(event_params) p WHERE p.key='level') AS lvl
+      FROM ${T}
+      WHERE ${SUF} AND platform='ANDROID' AND event_name IN ('level_start','app_remove')
+    ),
+    rm AS (SELECT user_pseudo_id, MIN(event_timestamp) AS t_rm FROM ev WHERE event_name='app_remove' GROUP BY 1),
+    lastlvl AS (
+      SELECT r.user_pseudo_id,
+             ARRAY_AGG(e.lvl ORDER BY e.event_timestamp DESC LIMIT 1)[OFFSET(0)] AS lvl
+      FROM rm r JOIN ev e ON e.user_pseudo_id = r.user_pseudo_id
+      WHERE e.event_name='level_start' AND e.lvl > 0 AND e.event_timestamp <= r.t_rm
+      GROUP BY 1 )
+    SELECT lvl AS level, COUNT(*) AS uninstalls FROM lastlvl GROUP BY level ORDER BY level`);
+  const unByLevel = {};
+  for (const r of uninstallRows) unByLevel[n(r.level)] = n(r.uninstalls);
+
   // Median play duration per level — derived from each player's level_start → level_complete gap
   // (the app logs no duration param). Capped at 30 min to drop backgrounded/idle outliers.
   const durRows = bq(`
     WITH lv AS (
       SELECT user_pseudo_id, event_name, event_timestamp,
-        (SELECT value.int_value FROM UNNEST(event_params) WHERE key='level') AS level
+        (SELECT COALESCE(value.int_value, CAST(value.double_value AS INT64)) FROM UNNEST(event_params) WHERE key='level') AS level
       FROM ${T} WHERE ${SUF} ${PLAT} AND event_name IN ('level_start','level_complete') ),
     s AS (SELECT user_pseudo_id, level, MIN(event_timestamp) t FROM lv WHERE event_name='level_start'    GROUP BY 1,2),
     c AS (SELECT user_pseudo_id, level, MIN(event_timestamp) t FROM lv WHERE event_name='level_complete' GROUP BY 1,2)
@@ -144,17 +221,17 @@ function buildData(PLAT) {
     llevel AS (
       SELECT user_pseudo_id, level FROM (
         SELECT user_pseudo_id,
-          (SELECT value.int_value FROM UNNEST(event_params) WHERE key='level') AS level,
+          (SELECT COALESCE(value.int_value, CAST(value.double_value AS INT64)) FROM UNNEST(event_params) WHERE key='level') AS level,
           ROW_NUMBER() OVER (PARTITION BY user_pseudo_id ORDER BY event_timestamp DESC) AS rn
         FROM ${T} WHERE ${SUF_FRESH} ${PLAT} AND event_name='level_start'
-          AND (SELECT value.int_value FROM UNNEST(event_params) WHERE key='level') IS NOT NULL
+          AND (SELECT COALESCE(value.int_value, CAST(value.double_value AS INT64)) FROM UNNEST(event_params) WHERE key='level') IS NOT NULL
       ) WHERE rn=1 ),
     ufirst AS (
       SELECT user_pseudo_id,
-        (SELECT value.int_value FROM UNNEST(event_params) WHERE key='level') AS level,
+        (SELECT COALESCE(value.int_value, CAST(value.double_value AS INT64)) FROM UNNEST(event_params) WHERE key='level') AS level,
         MIN(PARSE_DATE('%Y%m%d', event_date)) AS first_date
       FROM ${T} WHERE ${SUF_FRESH} ${PLAT} AND event_name='level_start'
-        AND (SELECT value.int_value FROM UNNEST(event_params) WHERE key='level') IS NOT NULL
+        AND (SELECT COALESCE(value.int_value, CAST(value.double_value AS INT64)) FROM UNNEST(event_params) WHERE key='level') IS NOT NULL
       GROUP BY 1,2 ),
     elig AS (
       SELECT level, COUNT(DISTINCT user_pseudo_id) AS elig3d FROM ufirst
@@ -230,7 +307,10 @@ function buildData(PLAT) {
       sessions: n(k.sessions), avgSessionMin: n(k.avgSessionMin), adImpressions: n(k.adImpressions), installs: n(k.installs),
     },
     daily,
-    levels: levelsRows.map((l) => ({ level: n(l.level), starts: n(l.starts), completes: n(l.completes), fails: n(l.fails), completionRate: n(l.completionRate), churnPct: n(l.churnPct), avgDurationSec: durMap[n(l.level)] || 0, lost3d: lost3dMap[n(l.level)] || 0, churn3dPct: churn3dMap[n(l.level)] || 0, elig3d: elig3dMap[n(l.level)] || 0 })),
+    levels: levelsRows.map((l) => ({ level: n(l.level), starts: n(l.starts), completes: n(l.completes), fails: n(l.fails), completionRate: n(l.completionRate), churnPct: n(l.churnPct), avgDurationSec: durMap[n(l.level)] || 0, lost3d: lost3dMap[n(l.level)] || 0, churn3dPct: churn3dMap[n(l.level)] || 0, elig3d: elig3dMap[n(l.level)] || 0,
+      // Android-only, attributed to the last level the player started before uninstalling
+      uninstalls: unByLevel[n(l.level)] || 0,
+      uninstallPct: n(l.starts) ? Math.round(1000 * (unByLevel[n(l.level)] || 0) / n(l.starts)) / 10 : 0 })),
     revenueByFormat: { interstitial: n(a.rev_inter), rewarded: n(a.rev_rewarded), banner: n(a.rev_banner) },
     adMetrics: {
       ecpm: { interstitial: ecpm(n(a.rev_inter), n(a.imp_inter)), rewarded: ecpm(n(a.rev_rewarded), n(a.imp_rewarded)), banner: ecpm(n(a.rev_banner), n(a.imp_banner)) },
@@ -253,10 +333,10 @@ console.log('Querying iOS…');          const ios = buildData("AND platform = '
 console.log('Querying daily per-level starts (date-range picker source)…');
 const dlRows = bq(`
   SELECT FORMAT_DATE('%Y-%m-%d', PARSE_DATE('%Y%m%d', event_date)) AS date,
-    (SELECT value.int_value FROM UNNEST(event_params) WHERE key='level') AS level,
+    (SELECT COALESCE(value.int_value, CAST(value.double_value AS INT64)) FROM UNNEST(event_params) WHERE key='level') AS level,
     COUNT(DISTINCT user_pseudo_id) AS starts
   FROM ${T} WHERE ${SUF} AND event_name='level_start'
-    AND (SELECT value.int_value FROM UNNEST(event_params) WHERE key='level') IS NOT NULL
+    AND (SELECT COALESCE(value.int_value, CAST(value.double_value AS INT64)) FROM UNNEST(event_params) WHERE key='level') IS NOT NULL
   GROUP BY date, level`);
 const dailyLevels = {};
 for (const row of dlRows) { const st = n(row.starts); if (!st) continue; (dailyLevels[row.date] = dailyLevels[row.date] || {})[n(row.level)] = st; }
@@ -268,7 +348,7 @@ for (const row of dlRows) { const st = n(row.starts); if (!st) continue; (dailyL
 console.log('Querying per-build level data…');
 const buildFunnel = bq(`
   SELECT app_info.version AS version,
-    (SELECT value.int_value FROM UNNEST(event_params) WHERE key='level') AS level,
+    (SELECT COALESCE(value.int_value, CAST(value.double_value AS INT64)) FROM UNNEST(event_params) WHERE key='level') AS level,
     COUNT(DISTINCT IF(event_name='level_start',    user_pseudo_id, NULL)) AS starts,
     COUNT(DISTINCT IF(event_name='level_complete', user_pseudo_id, NULL)) AS completes,
     COUNTIF(event_name='level_fail') AS fails
@@ -277,7 +357,7 @@ const buildFunnel = bq(`
 const buildDur = bq(`
   WITH lv AS (
     SELECT user_pseudo_id, app_info.version AS version, event_name, event_timestamp,
-      (SELECT value.int_value FROM UNNEST(event_params) WHERE key='level') AS level
+      (SELECT COALESCE(value.int_value, CAST(value.double_value AS INT64)) FROM UNNEST(event_params) WHERE key='level') AS level
     FROM ${T} WHERE ${SUF} AND event_name IN ('level_start','level_complete') ),
   s AS (SELECT user_pseudo_id, version, level, MIN(event_timestamp) t FROM lv WHERE event_name='level_start'    GROUP BY 1,2,3),
   c AS (SELECT user_pseudo_id, version, level, MIN(event_timestamp) t FROM lv WHERE event_name='level_complete' GROUP BY 1,2,3)
@@ -395,6 +475,64 @@ const data = {
 };
 
 await applyMaxRevenue(data);   // override revenue with live AppLovin MAX numbers (no app update needed)
+
+// ── monetization TREND — per-day per-platform eCPM (MAX truth, all devices) + cohort ARPDAU /
+//    ad-load (BigQuery, analytics-on devices). Answers "is the iOS launch-honeymoon eCPM flattening
+//    yet?": ARPU = eCPM × ads/user, and during a UA ramp eCPM spikes (day-0-heavy audience) then
+//    decays to steady state — this section makes that curve visible on the dashboard. ──
+async function buildMonetTrend(d) {
+  const trend = { ios: [], android: [] };
+  // CHEAP scan: only ad_impression rows (an all-events scan blew the builder's BQ cost cap).
+  // DAU / new users come from the per-platform daily series buildData() already computed.
+  const rows = bq(`
+    SELECT FORMAT_DATE('%Y-%m-%d', PARSE_DATE('%Y%m%d', event_date)) AS day, platform,
+      ROUND(SUM((SELECT ep.value.double_value FROM UNNEST(event_params) ep WHERE ep.key='value')), 4) AS ad_rev,
+      COUNTIF((SELECT ep.value.string_value FROM UNNEST(event_params) ep WHERE ep.key='ad_format')='interstitial') AS inters
+    FROM ${T} WHERE ${SUF} AND event_name='ad_impression' AND platform IN ('IOS','ANDROID')
+    GROUP BY day, platform`);
+  const bqMap = {};
+  for (const r of rows) bqMap[r.platform + '|' + r.day] = r;
+  const dailyByPlat = { IOS: new Map(ios.daily.map((x) => [x.date, x])), ANDROID: new Map(android.daily.map((x) => [x.date, x])) };
+  if (MAX_KEY) {
+    try {
+      const today = new Date(), end = today.toISOString().slice(0, 10);
+      const start = new Date(today.getTime() - DAYS * 864e5).toISOString().slice(0, 10);
+      const qs = new URLSearchParams({ api_key: MAX_KEY, start, end, format: 'json', columns: 'day,platform,ad_format,impressions,estimated_revenue' });
+      if (MAX_PACKAGE && MAX_PACKAGE !== 'all') qs.set('filter_package_name', MAX_PACKAGE);
+      const res = await fetch('https://r.applovin.com/maxReport?' + qs.toString());
+      const json = JSON.parse(await res.text());
+      const fmtOf = (s) => { s = String(s || '').toLowerCase(); return s.includes('inter') ? 'inter' : s.includes('reward') ? 'reward' : 'banner'; };
+      const agg = {};
+      for (const row of (json.results || [])) {
+        const plat = String(row.platform || '').toLowerCase() === 'ios' ? 'IOS' : 'ANDROID';
+        const day = String(row.day || '').slice(0, 10), f = fmtOf(row.ad_format);
+        const a = agg[plat + '|' + day] = agg[plat + '|' + day] || { inter: { rev: 0, imp: 0 }, reward: { rev: 0, imp: 0 }, banner: { rev: 0, imp: 0 } };
+        a[f].rev += Number(row.estimated_revenue) || 0; a[f].imp += Number(row.impressions) || 0;
+      }
+      const days = [...new Set(Object.keys(agg).map((k) => k.split('|')[1]))].sort();
+      const ecpmOf = (o) => (o.imp ? Math.round((o.rev / o.imp) * 1000 * 100) / 100 : 0);
+      for (const plat of ['IOS', 'ANDROID']) {
+        const out = plat === 'IOS' ? trend.ios : trend.android;
+        for (const day of days) {
+          const a = agg[plat + '|' + day]; if (!a) continue;
+          const b = bqMap[plat + '|' + day] || {};
+          const dd = dailyByPlat[plat].get(day) || {};
+          const dau = n(dd.dau);
+          out.push({ day,
+            rev: r2(a.inter.rev + a.reward.rev + a.banner.rev),
+            ecpmInter: ecpmOf(a.inter), ecpmReward: ecpmOf(a.reward), ecpmBanner: ecpmOf(a.banner),
+            impsInter: a.inter.imp,
+            dau, newUsers: n(dd.newUsers),
+            arpdau: dau ? Math.round((Number(b.ad_rev) || 0) / dau * 1e4) / 1e4 : 0,
+            intersPerDau: dau ? Math.round((n(b.inters) / dau) * 100) / 100 : 0 });
+        }
+      }
+    } catch (e) { console.log('  ⚠ monetTrend MAX fetch failed: ' + (e.message || e)); }
+  }
+  d.monetTrend = trend;
+  console.log(`  monetTrend: ios ${trend.ios.length} days · android ${trend.android.length} days`);
+}
+await buildMonetTrend(data);
 
 console.log(`\n  installs ${data.kpis.installs} · DAU ${data.kpis.dau} · MAU ${data.kpis.mau} · sessions ${data.kpis.sessions}`);
 console.log(`  revenue $${data.kpis.revenueUSD} · ad impressions ${data.kpis.adImpressions} · D1 ${data.kpis.retentionD1}% D7 ${data.kpis.retentionD7}%`);
