@@ -302,7 +302,9 @@ function buildData(PLAT) {
   return {
     kpis: {
       revenueUSD: n(k.revenueUSD), dau, mau: n(k.mau),
-      arpdau: dau ? Math.round((n(k.revenueUSD) / Math.max(1, n(k.mau))) * 100) / 100 : 0,
+      // TRUE ARPDAU = revenue / sum of daily DAU (the old revenue/MAU figure overstated ~2.7x)
+      arpdau: (() => { const dd = daily.reduce((a, d) => a + d.dau, 0); return dd ? Math.round((n(k.revenueUSD) / dd) * 100) / 100 : 0; })(),
+      revPerMau: n(k.mau) ? Math.round((n(k.revenueUSD) / Math.max(1, n(k.mau))) * 100) / 100 : 0,
       retentionD1: n(r.d1), retentionD7: n(r.d7), retentionD30: n(r.d30),
       sessions: n(k.sessions), avgSessionMin: n(k.avgSessionMin), adImpressions: n(k.adImpressions), installs: n(k.installs),
     },
@@ -427,14 +429,20 @@ async function applyMaxRevenue(data) {
   const ecpm = (rv, im) => im ? Math.round((rv / im) * 1000 * 100) / 100 : 0;
   data.kpis.revenueUSD = r2(totRev);
   data.kpis.adImpressions = totImp;
-  data.kpis.arpdau = data.kpis.mau ? r2(totRev / data.kpis.mau) : 0;
+  {
+    const dd = data.daily.reduce((a, d) => a + d.dau, 0);
+    data.kpis.arpdau = dd ? r2(totRev / dd) : 0;          // TRUE ARPDAU (was revenue/MAU)
+    data.kpis.revPerMau = data.kpis.mau ? r2(totRev / data.kpis.mau) : 0;
+  }
   data.revenueByFormat = { interstitial: r2(rev.interstitial), rewarded: r2(rev.rewarded), banner: r2(rev.banner) };
   data.adMetrics.impressions = { interstitial: imp.interstitial, rewarded: imp.rewarded, banner: imp.banner };
   data.adMetrics.ecpm = { interstitial: ecpm(rev.interstitial, imp.interstitial), rewarded: ecpm(rev.rewarded, imp.rewarded), banner: ecpm(rev.banner, imp.banner) };
   const dmap = new Map(data.daily.map((d) => [d.date, d]));
   for (const [day, v] of Object.entries(byDay)) {
+    // Only overwrite days that HAVE GA data. Creating a DAU-0 row for MAX revenue (e.g. today,
+    // excluded from the GA window) put a dead "DAU 0" day at the end of every chart and skewed
+    // ARPDAU — revenue with no players is a merge artifact, not a measurement.
     if (dmap.has(day)) dmap.get(day).revenue = r2(v);
-    else dmap.set(day, { date: day, dau: 0, newUsers: 0, sessions: 0, revenue: r2(v) });
   }
   data.daily = [...dmap.values()].sort((x, y) => (x.date < y.date ? -1 : 1));
   data.meta.empty = false;
