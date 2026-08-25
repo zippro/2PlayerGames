@@ -47,6 +47,16 @@ PICKS = {
     'music': ('Gameplay', 32, None),                                    # the in-game music loop (40 s)
 }
 
+# key → (file relative to followrabbits-data/, pre-gain dB) — a sound supplied by
+# the team, used INSTEAD of the bank sample. Keep the source file in the repo so a
+# rebuild on any machine produces the same audio.json.
+#   pre-gain: AAC overshoots on sharp transients, so a hot source clips at 0 dB.
+#   Dial it so the encoded TRUE PEAK lands near -3.5 dB, where the bank samples sit.
+#   Check with: ffmpeg -i out.m4a -af volumedetect -f null -
+OVERRIDES = {
+    'pop': ('audio-src/RabbitDrop.mp3', -6.0),   # 2026-08-25 team replacement
+}
+
 data = open(BANK, 'rb').read()
 off = data.find(b'FSB5')
 if off < 0: sys.exit('✗ no FSB5 blob in Master.bank')
@@ -58,16 +68,25 @@ for s in f.samples:
 out, total = {}, 0
 with tempfile.TemporaryDirectory() as td:
     for key, (name, kbps, maxs) in PICKS.items():
-        s = by_name.get(name)
-        if not s:
-            print(f'⚠ {key}: sample "{name}" not found — engine keeps synth for it')
-            continue
-        ogg = os.path.join(td, key + '.ogg')
-        with open(ogg, 'wb') as fh:
-            fh.write(f.rebuild_sample(s))
+        over = OVERRIDES.get(key)
+        if over:
+            src = os.path.join(os.path.dirname(OUT), over[0])
+            if not os.path.exists(src):
+                sys.exit(f'✗ {key}: override {over[0]} is missing')
+            gain, name = over[1], over[0] + ' (override)'
+        else:
+            s = by_name.get(name)
+            if not s:
+                print(f'⚠ {key}: sample "{name}" not found — engine keeps synth for it')
+                continue
+            src = os.path.join(td, key + '.ogg')
+            with open(src, 'wb') as fh:
+                fh.write(f.rebuild_sample(s))
+            gain = None
         m4a = os.path.join(td, key + '.m4a')
-        cmd = ['ffmpeg', '-y', '-loglevel', 'error', '-i', ogg, '-ac', '1', '-ar', '32000',
+        cmd = ['ffmpeg', '-y', '-loglevel', 'error', '-i', src, '-ac', '1', '-ar', '32000',
                '-c:a', 'aac', '-b:a', f'{kbps}k']
+        if gain is not None: cmd += ['-af', f'volume={gain}dB']
         if maxs: cmd += ['-t', str(maxs), '-af', f'afade=t=out:st={maxs-0.35}:d=0.35']
         cmd += [m4a]
         subprocess.run(cmd, check=True)
