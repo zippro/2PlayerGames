@@ -148,7 +148,20 @@ if (mv) {
       else {
         const top = trains.reduce((m, v) => (cmpv(v, m) > 0 ? v : m), '0.0.0');
         if (cmpv(mv, top) > 0) pass(`version ${mv} ahead of every TestFlight train (highest ${top})`);
-        else fail(`MARKETING_VERSION ${mv} is NOT above the highest TestFlight train ${top} — the upload would be BURIED (testers would keep seeing ${top}). Bump above ${top}.`);
+        else if (cmpv(mv, top) === 0) {
+          // SAME train: a strictly HIGHER build number becomes that train's newest and is offered
+          // to testers — the standard TestFlight flow, never buried. (The burial incident was a
+          // LOWER marketing version; only that direction hides an upload.) Equal-or-lower build in
+          // the same train IS buried/rejected, so compare against the train's highest build.
+          const tid = (jj.data || []).find((d) => d.attributes.version === top)?.id;
+          const bres = await fetch(`https://api.appstoreconnect.apple.com/v1/builds?filter[app]=${appId}&filter[preReleaseVersion]=${tid}&sort=-version&limit=1`,
+            { headers: { Authorization: `Bearer ${jwt}` }, signal: AbortSignal.timeout(12000) });
+          const bj = await bres.json();
+          const topBuild = Number(bj.data?.[0]?.attributes?.version || 0);
+          if (Number(bv) > topBuild) pass(`version ${mv} build ${bv} tops the ${top} train (highest build ${topBuild})`);
+          else fail(`build ${bv} is NOT above the ${top} train's highest build ${topBuild} — bump CURRENT_PROJECT_VERSION above ${topBuild} (or the marketing version above ${top}).`);
+        }
+        else fail(`MARKETING_VERSION ${mv} is BELOW the highest TestFlight train ${top} — the upload would be BURIED (testers would keep seeing ${top}). Bump above ${top}.`);
       }
     } catch (e) { warns.push(`TestFlight train check unavailable (${String(e.message).slice(0, 40)}) — verify manually`); }
   }
