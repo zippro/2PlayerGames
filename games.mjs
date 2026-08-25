@@ -34,7 +34,7 @@ export const GAMES = [
   },
   {
     key: 'jigarts',
-    name: 'JigArts',
+    name: 'Jigsaw Christmas',
     dir: 'jigsort',                        // internal code id stays "jigsort"; display name is JigArts
     bundle: { android: 'com.jigarts.puzzle', ios: 'com.jigarts.puzzle' },
     firebaseProject: 'jigarts-puzzle',
@@ -88,6 +88,51 @@ export const GAMES = [
     adminSlug: 'followrabbits',
     rcPrefix: 'followrabbits',
     live: { android: false, ios: false },  // flip when the store build is approved
+  },
+  {
+    key: 'wormmaze',
+    name: "Worm Maze",
+    dir: 'wormmaze',
+    bundle: { android: 'com.nar.wormmaze', ios: 'com.nar.wormmaze' },
+    firebaseProject: 'worm-maze',
+    bqDataset: '',
+    adminSlug: 'wormmaze',
+    rcPrefix: 'wormmaze',
+    live: { android: false, ios: false },
+  },
+  {
+    key: 'vikidoku',
+    name: "Vikidoku",
+    // EXTERNAL: Vikidoku is NOT built from this studio's Arrow web shell. It is its own shipping
+    // product — github.com/Narcade/vikidoku, one self-contained index.html, its own AdsBridge,
+    // its own CI (android.yml ships to Play on every push to main) and its own store pipeline.
+    // There is no local `dir` to audit; the console embeds the game's own build instead
+    // (arrowadmin/scripts/sync-vikidoku-game.mjs). Don't scaffold or clone it into the shell.
+    external: true,
+    repo: 'https://github.com/Narcade/vikidoku.git',
+    bundle: { android: 'com.nar.vikidoku', ios: 'com.nar.vikidoku' },
+    // ⚠ The real project. A decoy `vikidoku-puzzle` was created here by mistake in Aug 2026 and
+    // deleted — if you ever see that id again, it is wrong.
+    firebaseProject: 'vikidoku-24507',       // project number 109931002069
+    bqDataset: '',                           // set once someone with access links the BigQuery export
+    adminSlug: 'vikidoku',
+    // The game's Remote Config keys are its OWN camelCase schema (adsEnabled, interStartLevel,
+    // dailyUnlockLevel …) — NOT this shell's `<prefix>_snake_case` convention. There is no prefix.
+    rcPrefix: '',
+    live: { android: true, ios: false },     // LIVE on Google Play
+  },
+  {
+    key: 'arrowcube',
+    name: "Arrow Cube",
+    dir: 'arrowcube',
+    // Real shipped id (android/app/build.gradle applicationId) — NOT the com.nar.arrowcube the
+    // early scaffold guessed; registering that in a network yields zero attribution.
+    bundle: { android: 'com.nar.arrows3d', ios: 'com.nar.arrows3d' },
+    firebaseProject: 'arrows-cube-3d',
+    bqDataset: 'analytics_550199927',
+    adminSlug: 'arrowcube',
+    rcPrefix: 'arrowcube',
+    live: { android: false, ios: false },
   },
 ];
 
