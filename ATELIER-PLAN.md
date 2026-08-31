@@ -12,7 +12,7 @@ decisions. Art pipeline: `~/atelier-spike` (git, 22 files). Registry: `games.mjs
 ```
 Phase 0  ████████████████████  100%   art pipeline proven, 6 room plates, photoreal locked
 Phase 1  ███████████████████░   95%   content, loop and picture all verified; two studies remain
-Phase 2  ░░░░░░░░░░░░░░░░░░░░    0%   soft-launch build
+Phase 2  ████░░░░░░░░░░░░░░░░   20%   economy + monetisation wired; content, admin, store to go
 Phase 3  ░░░░░░░░░░░░░░░░░░░░    0%   soft launch, TR/PL/PH
 Phase 4  ░░░░░░░░░░░░░░░░░░░░    0%   global
 ```
@@ -163,6 +163,15 @@ playable studio · **iOS entirely**.
 | Crash-free sessions | ≥ 99.3% | |
 
 ### Phase 2 — soft-launch build · ~20 focused weeks
+
+**Done (1 Sep):** the economy is wired and playable. Prices, the 35% colourway rule, payouts that
+scale with the catalogue's real mix, a wallet, buy-once-place-forever, the shortfall notice, and
+all three ad placements — every one of which existed in the shell and had never been reached by
+the game. Remove Ads is mounted. `check-economy` holds the earn-to-price ratio and the
+anti-paywall guarantee is a hard failure now rather than a warning against a 15-item catalogue.
+
+**Still to do:** content to 140/10/40 · ~15 admin pages · store readiness.
+
 
 Firebase + liveops + two OTA streams · the full economy · ads + IAP · 15 admin pages · analytics
 → BigQuery · accessibility + support + legal · iOS · store listings.
