@@ -7,15 +7,19 @@ decisions. Art pipeline: `~/atelier-spike` (git, 22 files). Registry: `games.mjs
 
 ## WHERE WE ARE — 31 Aug 2026
 
-**Phase 0 (art validation) is built and one decision from complete.**
+**Phase 0 done. Phase 1 is playable end to end.**
 
 ```
-Phase 0  ████████████████████░  95%   art pipeline proven · awaiting owner accept/reject
-Phase 1  ░░░░░░░░░░░░░░░░░░░░    0%   MVP — 6 rooms, 60 items, the score sheet
+Phase 0  ████████████████████  100%   art pipeline proven, 6 room plates, photoreal locked
+Phase 1  ██████████████░░░░░░   70%   playable: brief → design → reveal → score → save → advance
 Phase 2  ░░░░░░░░░░░░░░░░░░░░    0%   soft-launch build
 Phase 3  ░░░░░░░░░░░░░░░░░░░░    0%   soft launch, TR/PL/PH
 Phase 4  ░░░░░░░░░░░░░░░░░░░░    0%   global
 ```
+
+**The game runs.** `~/atelier` · `npx vite` · brief card → design screen → 4-beat reveal →
+three-row score sheet with [Show me] → saved → next commission. Firebase is live
+(`atelier-65995`), every prebuild gate is green, and the whole thing is under git.
 
 | Done | |
 |---|---|
@@ -28,11 +32,26 @@ Phase 4  ░░░░░░░░░░░░░░░░░░░░    0%   gl
 | ✅ | 12-swatch palette **solved** for colour-vision separation |
 | ✅ | 15 photoreal masters + 1 room plate generated; composite verified in a real room |
 
-| Blocking | |
+| Phase 1 done | |
 |---|---|
-| ⏳ | **Owner accept/reject on the 15-item contact sheet.** This is the Phase 0 exit gate and no script can run it. |
+| ✅ | Shell scaffolded from Worm Maze; inherited mechanic deleted (`src` 9.1 MB → 2.4 MB) |
+| ✅ | Firebase live — `atelier-65995`, configs verified, iOS analytics flag corrected |
+| ✅ | `score.js` + `designCore` vocabulary, reading its weights from Remote Config |
+| ✅ | **6 room plates**, each with its own architecture; **24 briefs**, 4 per room |
+| ✅ | Brief screen · design screen · 4-beat reveal · three-row score sheet with [Show me] |
+| ✅ | `progressVault`-backed saves, max-of stars, monotonic pointer, resume where you left off |
+| ✅ | 8-event analytics spine in the studio's wire format |
+| ✅ | 5 gates green in `prebuild`: identity · parity · ios-version · content · scoring |
 
-**Spend to date: ~$11 of API. Elapsed: 2 sessions.**
+| Phase 1 remaining | |
+|---|---|
+| ⏳ | Item catalogue 29 → 60 (generating) |
+| ⬜ | Renderer port to WebGL; 60 fps with 25 items on a real Galaxy M13 |
+| ⬜ | Anchor layout pass in the tool — the coffee table crowds the sofa in most rooms |
+| ⬜ | Calibration study — 40 designs, 10 rankers, **ρ ≥ 0.65** |
+| ⬜ | Moderated playtest, 8 people, then the Phase 1 exit gate |
+
+**Spend to date: ~$28 of API. Elapsed: 3 sessions.**
 
 ---
 
