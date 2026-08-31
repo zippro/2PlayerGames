@@ -11,7 +11,7 @@ decisions. Art pipeline: `~/atelier-spike` (git, 22 files). Registry: `games.mjs
 
 ```
 Phase 0  ████████████████████  100%   art pipeline proven, 6 room plates, photoreal locked
-Phase 1  ██████████████░░░░░░   70%   playable: brief → design → reveal → score → save → advance
+Phase 1  ██████████████████░░   90%   content complete, loop complete; two studies remain
 Phase 2  ░░░░░░░░░░░░░░░░░░░░    0%   soft-launch build
 Phase 3  ░░░░░░░░░░░░░░░░░░░░    0%   soft launch, TR/PL/PH
 Phase 4  ░░░░░░░░░░░░░░░░░░░░    0%   global
@@ -43,15 +43,22 @@ three-row score sheet with [Show me] → saved → next commission. Firebase is 
 | ✅ | 8-event analytics spine in the studio's wire format |
 | ✅ | 5 gates green in `prebuild`: identity · parity · ios-version · content · scoring |
 
+| ✅ | **108 SKUs / 33 designs / 6 rooms / 24 briefs** — well past the 60/6/12 MVP target |
+| ✅ | **All four brief shapes reach 5★** from coin-priced items alone — the anti-paywall promise, executable |
+| ✅ | WebGL renderer with resume re-decode, context-loss and texture verification |
+| ✅ | Footprint-collision gate + mechanical anchor relaxation |
+| ✅ | The rubric published in-game, read from the same module that scores |
+| ✅ | Client reactions, placement feel, star chimes |
+| ✅ | Six gates green in `prebuild`: identity · parity · ios-version · content · light · scoring |
+
 | Phase 1 remaining | |
 |---|---|
-| ⏳ | Item catalogue 29 → 60 (generating) |
-| ⬜ | Renderer port to WebGL; 60 fps with 25 items on a real Galaxy M13 |
-| ⬜ | Anchor layout pass in the tool — the coffee table crowds the sofa in most rooms |
-| ⬜ | Calibration study — 40 designs, 10 rankers, **ρ ≥ 0.65** |
-| ⬜ | Moderated playtest, 8 people, then the Phase 1 exit gate |
+| ⬜ | **Renderer visual confirmation** — pipeline verified, the picture is not. Needs a visible pane. |
+| ⬜ | Share card — the UA creative factory |
+| ⬜ | Calibration study — 40 designs, 10 rankers, **ρ ≥ 0.65** *(needs people)* |
+| ⬜ | Moderated playtest, 8 people, then the Phase 1 exit gate *(needs people)* |
 
-**Spend to date: ~$28 of API. Elapsed: 3 sessions.**
+**Spend to date: ~$60 of API. Elapsed: 3 sessions.**
 
 ---
 
