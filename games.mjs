@@ -134,6 +134,24 @@ export const GAMES = [
     rcPrefix: 'arrowcube',
     live: { android: false, ios: false },
   },
+  {
+    key: 'atelier',
+    name: 'Atelier',
+    dir: 'atelier',
+    // ⚠ NOT YET UPLOADED ANYWHERE, so this id is still changeable — and it stops being
+    // changeable the moment the first build reaches a store. Confirm the product name before
+    // that upload, not after. (ArrowCube shipped as com.nar.arrows3d while the scaffold had
+    // guessed com.nar.arrowcube: zero attribution until someone noticed.)
+    bundle: { android: 'com.nar.atelier', ios: 'com.nar.atelier' },
+    // Deliberately EMPTY until the Firebase console shows the real id. Firebase appends a
+    // suffix when a name is taken — record what it actually created, never the guess.
+    // Take Me Out pointed at a never-created 'takemeout-puzzle' for weeks because of this.
+    firebaseProject: '',
+    bqDataset: '',                           // auto-detected once the BigQuery export is linked
+    adminSlug: 'atelier',
+    rcPrefix: 'atelier',                     // IAP ids: atelier_remove_ads, atelier_coins_*
+    live: { android: false, ios: false },
+  },
 ];
 
 export const game = (key) => GAMES.find((g) => g.key === key) || null;

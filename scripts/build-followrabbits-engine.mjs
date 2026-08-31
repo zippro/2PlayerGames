@@ -14,7 +14,8 @@
 // `window.__FRCFG__=null` slot — the engine file itself stays byte-identical.
 // RE-RUN THIS after ANY change to followrabbits-sim.js or the template.
 // ─────────────────────────────────────────────────────────────────────────────
-import { readFileSync, writeFileSync, existsSync } from 'fs';
+import { readFileSync, writeFileSync, existsSync, readdirSync, unlinkSync } from 'fs';
+import { createHash } from 'crypto';
 import { join } from 'path';
 import { homedir } from 'os';
 import { createRequire } from 'module';
@@ -76,6 +77,33 @@ if (!html.includes('window.__FRCFG__=null')) { console.error('✗ __FRCFG__ slot
 const base = html.replace('<!--GOOGLE_EXITAPI-->', '');
 const google = html.replace('<!--GOOGLE_EXITAPI-->', '<script type="text/javascript" src="https://tpc.googlesyndication.com/pagead/gadgets/html5/api/exitapi.js"></script>');
 
+// ── content-addressed filenames ──────────────────────────────────────────────
+// The CDN in front of the console serves stale copies of EXISTING paths: a
+// plain base.html sat 12 days out of date while the pages that fetch it were
+// current, so the studio silently built ads on an old engine. A filename that
+// changes with the content has no cache entry to be stale, which is the same
+// trick the game bundles already use. The consumer pages carry the id, and they
+// deploy fresh, so a new build is picked up immediately.
+const stamp = createHash('sha1').update(base).digest('hex').slice(0, 8);
+for (const f of readdirSync(DATA)) {
+  if (/^base(\.google)?\.[0-9a-f]{8}\.html$/.test(f) && !f.includes(stamp)) unlinkSync(join(DATA, f));
+}
+writeFileSync(join(DATA, `base.${stamp}.html`), base);
+writeFileSync(join(DATA, `base.google.${stamp}.html`), google);
+// keep the stable names too: direct links and anything outside this repo use
+// them, and they cost nothing extra in history (same bytes, same churn)
 writeFileSync(join(DATA, 'base.html'), base);
 writeFileSync(join(DATA, 'base.google.html'), google);
-console.log(`✓ base.html ${(base.length / 1024).toFixed(0)} KB · base.google.html ${(google.length / 1024).toFixed(0)} KB`);
+
+// stamp the id into every page that fetches the engine
+let stamped = 0;
+for (const rel of ['followrabbits-playable.html', 'followrabbits-playable-v2.html', 'followrabbits-play.html',
+                   'followrabbits-editor.html', 'followrabbits-game/index.html']) {
+  const f = join(ADMIN, rel);
+  if (!existsSync(f)) continue;
+  const src = readFileSync(f, 'utf8');
+  const out = src.replace(/ENGINE_BUILD\s*=\s*'[^']*'/, `ENGINE_BUILD = '${stamp}'`);
+  if (out !== src) { writeFileSync(f, out); stamped++; }
+  else if (!src.includes('ENGINE_BUILD')) console.warn(`⚠ ${rel} has no ENGINE_BUILD marker — it will fetch the unhashed engine`);
+}
+console.log(`✓ base.${stamp}.html ${(base.length / 1024).toFixed(0)} KB · google ${(google.length / 1024).toFixed(0)} KB · stamped into ${stamped} page(s)`);

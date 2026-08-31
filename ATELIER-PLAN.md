@@ -1,0 +1,277 @@
+# ATELIER — Project Plan
+
+_Narcade game #10. Design detail lives in **ATELIER-GDD.md**; this file is schedule, status and
+decisions. Art pipeline: `~/atelier-spike` (git, 22 files). Registry: `games.mjs` → `atelier`._
+
+---
+
+## WHERE WE ARE — 31 Aug 2026
+
+**Phase 0 (art validation) is built and one decision from complete.**
+
+```
+Phase 0  ████████████████████░  95%   art pipeline proven · awaiting owner accept/reject
+Phase 1  ░░░░░░░░░░░░░░░░░░░░    0%   MVP — 6 rooms, 60 items, the score sheet
+Phase 2  ░░░░░░░░░░░░░░░░░░░░    0%   soft-launch build
+Phase 3  ░░░░░░░░░░░░░░░░░░░░    0%   soft launch, TR/PL/PH
+Phase 4  ░░░░░░░░░░░░░░░░░░░░    0%   global
+```
+
+| Done | |
+|---|---|
+| ✅ | Reference deconstructed — store data, developer FAQ, reviews, **165 video frames at 1080×1728** |
+| ✅ | Game designed — mechanic, scoring, economy modelled to day 30, meta, content model |
+| ✅ | Name and bundle settled — **Atelier**, `com.nar.atelier` |
+| ✅ | Art style settled — **photoreal, high-key** |
+| ✅ | Registered in `games.mjs`; `audit-integrations --game atelier` tracks it |
+| ✅ | Art pipeline built, committed, and proven end to end on real generations |
+| ✅ | 12-swatch palette **solved** for colour-vision separation |
+| ✅ | 15 photoreal masters + 1 room plate generated; composite verified in a real room |
+
+| Blocking | |
+|---|---|
+| ⏳ | **Owner accept/reject on the 15-item contact sheet.** This is the Phase 0 exit gate and no script can run it. |
+
+**Spend to date: ~$11 of API. Elapsed: 2 sessions.**
+
+---
+
+## THE NEXT DECISION
+
+Open `~/atelier-spike/out/contact-sheet.png` and mark each of the 15 items **accept** or
+**reject**. That is the whole gate.
+
+| Signal | Threshold | Action |
+|---|---|---|
+| Item accept rate | **< 60%** | Stop. Re-derive the house style from owner-supplied references before another asset is generated. |
+| Owner rejects ≥2 of 6 composited rooms | | Stop producing. Same remedy. |
+| Otherwise | | **Phase 1 starts.** |
+
+> **Why this gate exists and why it is not optional.** This studio has already run half of this
+> experiment and lost: 100 generated campaign levels and 361 reserve levels were built, reviewed,
+> and *rejected outright*. Everything was rolled back. A design game is judged visually, one room
+> at a time, exactly like those levels were. Fifteen items is the cheapest possible moment to
+> discover the answer.
+
+My own read, for what it is worth: reject `books_stack` (unreadable at S class), flag
+`vase_ribbed_tall` as too pale to read against a bright wall, take the other thirteen. **86%.**
+
+---
+
+## PHASES
+
+### Phase 0 — art validation · ~complete
+
+Proves one sentence: *AI-generated photoreal furniture composited into AI-generated plates
+produces rooms a target player finds aspirational enough to want to decorate.*
+
+Built: CVD palette solver · photoreal house style · metric taxonomy · generator · normaliser ·
+Lab recolour · light-direction gate · catalogue gate · anchor authoring tool · contact sheet ·
+playable composite studio.
+
+**Findings that changed the plan:**
+
+- **Recolour covers 27%, not the projected 60%.** Real texture carries chroma movement that flat
+  substitution destroys; the rest is gamut clipping, which is physics. Cost impact trivial; what
+  is lost is pixel-identical geometry on three quarters of the colourways.
+- **`background:'transparent'` pulls the model toward product-render.** A problem when the brief
+  was painterly. Now it is the brief.
+- **Slots are accents, not rooms** — the reference's plates ship mostly furnished. This lowers the
+  per-room catalogue requirement by roughly an order of magnitude and is why 18 rooms is realistic.
+- **The light gate and the prompt fight each other** unless the prompt asks for bright **and**
+  directional. The first photoreal pass asked for "plenty of fill" and got 8 of 15 items with no
+  modelling light at all. Corrected; needs re-running on the next batch.
+
+**Four defects the gates caught during their own construction:** a hand-picked palette that
+collapsed on 15 colour-blind pairs · a normaliser that silently dropped cached items from the
+manifest · a billing error retried as a rate limit · a proportion check measuring shadow padding
+instead of the object. Every one would have shipped.
+
+### Phase 1 — MVP · 6 focused weeks (≈8 calendar)
+
+**One question:** *does a stranger who finishes room 1 want to decorate room 2 — and can they say
+in one sentence why they got their score?*
+
+Android internal track, 50–100 recruited strangers. Not a store launch.
+
+**Ships:** 6 rooms · 60 items · 12 briefs, strictly linear · tap-to-place · the **three-row score
+sheet with [Show me]** · the 4-beat reveal · one currency, coins · the ported renderer with resume
+and context-loss handling wired day one · designs persisted as command records · 8 analytics
+events · 5 gates.
+
+**Cut, explicitly:** drag/nudge/flip/undo · gems, pass, promos, piggy, daily gift, streaks,
+League, Atelier, collections, Commission Board, XP levels · **all ads, all IAP** · OTA packs ·
+**the entire admin console** (content is JSON in the repo) · share card, cloud save, push, A/B ·
+playable studio · **iOS entirely**.
+
+| Wk | Engineering | Content |
+|---|---|---|
+| 1 | Scaffold from `wormmaze`, **delete the inherited mechanic first**, `check-identity` in prebuild | promote the spike pipeline into the repo |
+| 2 | `designCore.js` + **`score.js`** + `satisfiable()` + tests + `check-scoring-determinism` | 20 items accepted |
+| 3 | `sceneCanvas.js` port — hit-test tiers, resume re-decode, context loss, LRU | 40 items · 2 rooms |
+| 4 | Design screen — virtualised tray, brief bar, slot states, meter, Submit gating | 60 items · 4 rooms · 8 briefs |
+| 5 | Reveal + ScoreSheet + [Show me] + design store + the 8 events | 6 rooms · 12 briefs |
+| 6 | Remaining gates · `build:aab` · internal track | **calibration study** + moderated playtest |
+
+**Exit gate:**
+
+| Metric | Target | Below |
+|---|---|---|
+| Rooms completed per tester, session 1 | ≥ 2.5 median | < 2 → the loop isn't fun; re-work |
+| Testers returning day 2 unprompted | ≥ 45% | < 30% → kill or pivot |
+| Can state why they got their score | ≥ 18 of 25 | < 15 → the differentiation isn't landing |
+| Calibration ρ (human rank vs scorer) | **≥ 0.65** | < 0.5 → re-weight before any content scale-up |
+| 60 fps, 25 items, real Galaxy M13 | pass | fail → cut size classes before touching design |
+| Crash-free sessions | ≥ 99.3% | |
+
+### Phase 2 — soft-launch build · ~20 focused weeks
+
+Firebase + liveops + two OTA streams · the full economy · ads + IAP · 15 admin pages · analytics
+→ BigQuery · accessibility + support + legal · iOS · store listings.
+
+**Publishes at 10 rooms / 140 items / 40 briefs**; the rest ships weekly by OTA. The pack system
+exists precisely so content ships after the binary.
+
+Mapped to `NEW-GAME.md` throughout — `npm run setup:liveops atelier` does the whole Firebase
+dance in one command. **Week 1 creates the Firebase project with Google Analytics ON at
+creation** — the #1 mistake, and Arrow shipped iOS for two weeks with it off.
+
+### Phase 3 — soft launch · 6 weeks · TR / PL / PH · Android only · $4,000
+
+**Week 1 is `E0`, an A/A pre-flight, not an experiment.** Two arms, identical values, five days.
+Pass = exposure fires with a non-empty arm for ≥95% of DAU and arms split within ±2%. TMO's
+start-level A/B ran live and unreadable for days because exposure was never logged.
+
+| Metric | Scale | Iterate | Kill |
+|---|---|---|---|
+| D1 | ≥ 35% | 28–35% | < 28% |
+| D7 | ≥ 12% | 9–12% | < 8% |
+| D30 | ≥ 5% | 3.5–5% | < 3% |
+| Room-10 reach | ≥ 45% | 35–45% | < 35% |
+| ARPDAU | ≥ $0.08 | $0.05–0.08 | < $0.04 |
+| "rigged"/"random" in support, or thumbs-down | < 15% | | > 25% |
+
+**Two of five headline rows in Iterate** → one 4-week fix cycle. **Any one in Kill, or three in
+Iterate** → stop paid spend.
+
+### Phase 4 — global · from ~month 12
+
+iOS · Design Pass · League · share card · playables · localisation TR → DE → FR, gated on D7 ≥ 12%.
+Rollout 5% → 20% → 50% → 100% over five days. **Halt on** crash-free < 99.0%, ANR > 0.47%,
+`room_incomplete` > 0.5%, or D1 down > 3 pp.
+
+---
+
+## THE HONEST NUMBERS
+
+**Timeline** at 65–70% availability: MVP verdict **~week 9** · publishable **~week 39 (≈9 months)**
+· global **~week 51 (≈12 months)**. At 100% focus: 6 / 27 / 34 weeks.
+
+State whichever is true for you and plan against that one. The failure mode this section exists
+to prevent is the 12-week promise.
+
+**Budget:** art API ~$100 for the full v1 catalogue ($48 batched); soft launch $4,000; everything
+else is time.
+
+**The break-even, stated once:** at ~$2.50 Android CPI on a design-sim retention curve (~12–18
+lifetime active days) you need roughly **$0.20 ARPDAU** to break even at 180 days. The month-6
+forecast is $0.17. **Paid UA is structurally loss-making at our own projected numbers.** The
+launch channel is organic, ASO and cross-promotion from Arrow's ~17k users; the $4,000 buys a
+retention read, not a payback read. Decide that now, not at month seven.
+
+---
+
+## THE FIVE WAYS THIS DIES
+
+| # | Failure | Early warning | Kill / pivot |
+|---|---|---|---|
+| 1 | **Art never reaches cadence.** The genre is content-limited; players benchmark against Pinterest. | Accept rate < 60%; hours-per-room not falling | Boutique scope — 12 rooms / 80 items, one camera, one light — and reprice UA as a 30-day product |
+| 2 | **The aesthetic is rejected after the pipeline is built.** Already happened here at full scale. | Taste review deferred; feedback as adjectives not accept/reject | Two rejected batches ⇒ stop, re-derive from owner references |
+| 3 | **The economy goes net-negative** and the D3–D7 wall repeats theirs. | Sim negative before design 15; median balance at room 10 falling | D3 < 20% after two tuning passes ⇒ stop UA, rebuild coin-neutral |
+| 4 | **The judgment isn't trusted.** The one genuinely differentiated thing we have. | Score not explainable in one sentence; thumbs-down > 15% | **Cut scoring entirely** and ship client reaction + collections. A trusted no-score beats a distrusted score. |
+| 5 | **The WebView loses to a photoreal catalogue.** The reference ships 251 MB. | Boot > 2,600 ms; room > 35 MB; any `room_incomplete` | Cut size classes one step and max items 25→20 *before* touching design |
+
+**Runner-up, historically the most frequent killer:** integration debt shipping silently —
+analytics off, `FirebaseApp.configure` missing, `appID` typo, RC dead, bucket CORS absent. Weeks
+of blind revenue lost at least six times. **It stays a runner-up only if the guards are wired on
+day one rather than before ship.**
+
+---
+
+## THE GATES
+
+Every row is a script, hard-failing in `prebuild`, with a `--selftest` negative case.
+Bypasses exist for experiments only — **never for a store build**.
+
+| Check | Asserts | State |
+|---|---|---|
+| `check-palette-cvd` | Every swatch pair separable under all three CVD types | ✅ built, green |
+| `check-lightdir` | Nothing lit from the wrong side reaches the catalogue | ✅ built, green |
+| `check-catalog` | Provenance · no duplicate ids or aHash · ≥3 eligible per slot · proportions vs declared metres | ✅ built |
+| `check-catalog --paywall` | Every brief reaches 5★ on Everyday + Signature alone | ⬜ Phase 2 |
+| `check-scoring-determinism` | Same design scores identically twice; decomposes into the named UI rows; a 30-design corpus holds | ⬜ Phase 1 |
+| `check-identity` | No placeholder and no *other game's* keys, ad units, bundle or Firebase id | ⬜ Phase 1 wk 1 |
+| `check-parity` | Every cross-game fix in the central registry is present | ⬜ Phase 1 wk 6 |
+| `check-catalog-fresh` | **Bundled equals live published pack** | ⬜ Phase 2 |
+| `check-cors` | Live pack URL answers on `https://localhost` **and** `capacitor://localhost` | ⬜ Phase 2 wk 2 |
+| `room-gate.test` | Every room-open path has its failure count and its escape | ⬜ Phase 2 |
+| `progress-model.test` | Replays 915→892 and the replay trap | ⬜ Phase 2 |
+| `check-ios-preflight` | 12 value-level iOS checks incl. capital `appID` and the TestFlight train | ⬜ Phase 2 wk 18 |
+| `audit-integrations --game atelier` | **The gate.** Green except pre-launch silence, or it does not ship. | 🔴 tracking, all red — correct |
+
+---
+
+## THE NEXT TEN TASKS
+
+1. ~~Register the game in `games.mjs`~~ ✅
+2. ~~Solve and freeze the palette~~ ✅
+3. ~~Build the art pipeline and its gates~~ ✅
+4. **Accept/reject the 15-item contact sheet.** ⬅ *blocking, owner-only*
+5. Re-run the batch with the corrected light language; calibrate `check-lightdir --calibrate` on
+   the approved set and paste the median into the house constants.
+6. Re-author the loft anchors in the tool; generate two more plates so a room is judged against
+   siblings rather than alone.
+7. Write `designCore.js` + `score.js` + `check-scoring-determinism.mjs`. Pure, no DOM, no images.
+   Nothing else can be built against a scorer that does not exist.
+8. Port the renderer from `boardCanvas.js` with resume re-decode and context-loss handling wired
+   on day one. Prove 60 fps with 25 items on a real Galaxy M13 — by screenshot, not by belief.
+9. Scaffold the shell: `node scripts/new-game.mjs atelier --from wormmaze` (dry run first), then
+   **delete the inherited mechanic before writing anything**, and wire `check-identity` into
+   `prebuild`.
+10. Run the calibration study — 40 designs, 8 briefs, 10 rankers, **ρ ≥ 0.65**.
+
+---
+
+## DECISION LOG
+
+| Date | Decision | Note |
+|---|---|---|
+| 26 Aug | Build a Venue-like as game #10 | 13-agent research + red-team pass |
+| 26 Aug | Deterministic explainable score, not community voting | The one seam their scale cannot close |
+| 26 Aug | Items owned, not rented | Deletes complaints 1, 2, 6, 7 by construction |
+| 26 Aug | Vite + React + Capacitor; renderer ported from `boardCanvas.js` | Not Unity, not three.js |
+| 31 Aug | **Name: Atelier** · `com.nar.atelier` | Permanent once uploaded, changeable until then |
+| 31 Aug | **Art style: photoreal, high-key** | Reverses the earlier painterly plan |
+| 31 Aug | Registered in `games.mjs` | `firebaseProject` deliberately empty until the console shows the real id |
+| 31 Aug | Ladder in the MVP; Commission Board from Phase 2 | A 4-of-N board makes the teaching curve impossible |
+| 31 Aug | Publish at 10 rooms, OTA weekly to 18 | The pack system exists for exactly this |
+
+## STILL OPEN
+
+| Question | Recommendation |
+|---|---|
+| **Build game #10 at all right now?** Arrow has ~17k users and a measured, unfixed L8 ad cliff losing ~11,500 players/month, with a fix already proven in TMO's own A/B. | Spend two weeks applying that fix across Arrow / Worm Maze / TMO first. It probably outperforms two weeks of month twelve here, and Phase 0 is already done. |
+| Launch room count — 10, 18 or 30 | Publish at 10, OTA to 18 by soft-launch week 4, 30 by global |
+| Firebase project id | Create it in Phase 2 week 1 and record what the console *actually* made |
+
+---
+
+## BUS FACTOR
+
+The studio's own history: Arrow and JigArts source are local-only with no remote, and the Arrow
+release keystore exists on one Mac. Before Atelier ships anything:
+
+- [ ] `~/atelier` has a **private git remote** from commit one
+- [ ] `~/atelier-spike` pushed to a remote (currently local git only)
+- [ ] Keystore generated once, backed up **off-machine**, and never regenerated
+- [ ] `google-services.json` / `GoogleService-Info.plist` backed up outside the repo
