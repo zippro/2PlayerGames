@@ -12,7 +12,7 @@ decisions. Art pipeline: `~/atelier-spike` (git, 22 files). Registry: `games.mjs
 ```
 Phase 0  ████████████████████  100%   art pipeline proven, 6 room plates, photoreal locked
 Phase 1  ███████████████████░   95%   content, loop and picture all verified; two studies remain
-Phase 2  ████░░░░░░░░░░░░░░░░   20%   economy + monetisation wired; content, admin, store to go
+Phase 2  ████████░░░░░░░░░░░░   40%   economy + monetisation + content at target; admin, store to go
 Phase 3  ░░░░░░░░░░░░░░░░░░░░    0%   soft launch, TR/PL/PH
 Phase 4  ░░░░░░░░░░░░░░░░░░░░    0%   global
 ```
@@ -170,7 +170,14 @@ all three ad placements — every one of which existed in the shell and had neve
 the game. Remove Ads is mounted. `check-economy` holds the earn-to-price ratio and the
 anti-paywall guarantee is a hard failure now rather than a warning against a 15-item catalogue.
 
-**Still to do:** content to 140/10/40 · ~15 admin pages · store readiness.
+**Done (1 Sep, later):** content is AT and past the publish target — **180 items / 51 designs /
+10 rooms / 40 briefs**, all six palettes and all ten styles in use. The art was chosen by the gate,
+not by taste: the anti-paywall check named the briefs a free player could not five-star and the
+styles they lacked, and the designs generated are exactly those gaps. Pricing moved from size class
+to CATEGORY, per the GDD's own tier definitions — size class is rendered pixel extent, so every rug
+was pricing as a sofa. `check-anchors` and `check-colourways` are new.
+
+**Still to do:** ~15 admin pages · store readiness.
 
 
 Firebase + liveops + two OTA streams · the full economy · ads + IAP · 15 admin pages · analytics
