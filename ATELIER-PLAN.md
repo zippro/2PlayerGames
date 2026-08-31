@@ -11,7 +11,7 @@ decisions. Art pipeline: `~/atelier-spike` (git, 22 files). Registry: `games.mjs
 
 ```
 Phase 0  ████████████████████  100%   art pipeline proven, 6 room plates, photoreal locked
-Phase 1  ██████████████████░░   90%   content complete, loop complete; two studies remain
+Phase 1  ███████████████████░   95%   content, loop and picture all verified; two studies remain
 Phase 2  ░░░░░░░░░░░░░░░░░░░░    0%   soft-launch build
 Phase 3  ░░░░░░░░░░░░░░░░░░░░    0%   soft launch, TR/PL/PH
 Phase 4  ░░░░░░░░░░░░░░░░░░░░    0%   global
@@ -50,11 +50,17 @@ three-row score sheet with [Show me] → saved → next commission. Firebase is 
 | ✅ | The rubric published in-game, read from the same module that scores |
 | ✅ | Client reactions, placement feel, star chimes |
 | ✅ | Six gates green in `prebuild`: identity · parity · ios-version · content · light · scoring |
+| ✅ | **The picture verified.** Black-room report chased to three faults: the plate lost to a texture decode race, a transparent clear compositing as black, and a room card deadlocked at 0×0 because `fit()` measured an element sized by `fit()` |
+| ✅ | **`check-render` — the only gate that opens an image.** Framings inside their plate, every eligible item on the card, one board per room composited and sampled for a blank-or-black collapse |
+| ✅ | **Floor art put on the floor.** 5 of 13 rugs were top-down shots squashed to the right aspect — invisible to an aspect check, billboards in the room. Warped by homography; ground provenance now declared per item and gated |
+| ✅ | **Catalogue colour resynced to the art.** 43 of 108 items had an `rgb` that did not describe their sprite; recoloured items carried the TARGET swatch, scoring a ΔE 0 they never had. 30 of the 100 points was being computed from fiction |
+| ✅ | Eight gates green in `prebuild`, with five negative tests behind the new one |
 
 | Phase 1 remaining | |
 |---|---|
-| ⬜ | **Renderer visual confirmation** — pipeline verified, the picture is not. Needs a visible pane. |
-| ⬜ | Share card — the UA creative factory |
+| ⬜ | **Frame rate on a device.** Draw correctness is verified — 9 textures, 0 failures, real colour on the board. Rate is not: the preview pane runs `document.hidden`, so rAF is frozen and GPU submission is elided. Any fps number measured there is a lie. Needs the Galaxy M13. |
+| ✅ | **Share card — the UA creative factory.** 1080×1350, before/after side by side, verified as a picture: panes differ 31% of pixels. Its vertical rhythm is derived, not typed — it was wasting the bottom third |
+| ✅ | Dev frame sink (`POST /__frame` → `.frames/`, serve-only) — the channel that makes visual verification possible at all |
 | ⬜ | Calibration study — 40 designs, 10 rankers, **ρ ≥ 0.65** *(needs people)* |
 | ⬜ | Moderated playtest, 8 people, then the Phase 1 exit gate *(needs people)* |
 
