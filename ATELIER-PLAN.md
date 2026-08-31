@@ -54,7 +54,13 @@ three-row score sheet with [Show me] → saved → next commission. Firebase is 
 | ✅ | **`check-render` — the only gate that opens an image.** Framings inside their plate, every eligible item on the card, one board per room composited and sampled for a blank-or-black collapse |
 | ✅ | **Floor art put on the floor.** 5 of 13 rugs were top-down shots squashed to the right aspect — invisible to an aspect check, billboards in the room. Warped by homography; ground provenance now declared per item and gated |
 | ✅ | **Catalogue colour resynced to the art.** 43 of 108 items had an `rgb` that did not describe their sprite; recoloured items carried the TARGET swatch, scoring a ΔE 0 they never had. 30 of the 100 points was being computed from fiction |
-| ✅ | Eight gates green in `prebuild`, with five negative tests behind the new one |
+| ✅ | **UI audited across every screen at four phone sizes** (`src/dev/uiAudit.js` + `sweep()`): 11 failures fixed — four hit areas under 44px including a 10×20 back button, eight contrast failures. Brand colours untouched; text-safe token variants added |
+| ✅ | **Analytics spine verified by recording a session.** `design_submit` was also firing on Share, and `score_breakdown_open` was both the auto-shown sheet AND the deliberate rubric tap — which made the game's own differentiation metric read ~100% |
+| ✅ | **Every room teardown raised an unhandled rejection** — `.remove()` on an unresolved Capacitor proxy rejects asynchronously, so the `try/catch` never saw it and the crash reporter sent a `non_fatal` each time |
+| ✅ | **The progress vault would have destroyed progress.** Ported halfway: it read Atelier's `{designs, unlocked}` and wrote Arrow's `{current, completed, hints}` back — so the restore path, on a device that had already evicted storage, crashed `getDesign()` and lost every design |
+| ✅ | **Every IAP product id was Worm Maze's** — `wormmaze_remove_ads`, both piggy tiers, all seven coin packs. Every purchase would have failed as unavailable, or tagged this game's revenue to another. 98 identifiers renamed |
+| ✅ | `share_url` was read by code but absent from `DEFAULT_CONFIG`, so Remote Config never fetched it — the console could not actually change the share link |
+| ✅ | **Ten gates green in `prebuild`** (identity · parity · ios-version · content · render · events · liveops · light · scoring) with **27 negative tests** behind them (`npm run test:gates`) |
 
 | Phase 1 remaining | |
 |---|---|
