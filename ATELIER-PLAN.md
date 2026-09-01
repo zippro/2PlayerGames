@@ -12,7 +12,7 @@ decisions. Art pipeline: `~/atelier-spike` (git, 22 files). Registry: `games.mjs
 ```
 Phase 0  ████████████████████  100%   art pipeline proven, 6 room plates, photoreal locked
 Phase 1  ███████████████████░   95%   content, loop and picture all verified; two studies remain
-Phase 2  ████████░░░░░░░░░░░░   40%   economy + monetisation + content at target; admin, store to go
+Phase 2  ██████████░░░░░░░░░░   50%   economy, monetisation, content, 2 admin tabs; backend + store to go
 Phase 3  ░░░░░░░░░░░░░░░░░░░░    0%   soft launch, TR/PL/PH
 Phase 4  ░░░░░░░░░░░░░░░░░░░░    0%   global
 ```
@@ -177,7 +177,19 @@ styles they lacked, and the designs generated are exactly those gaps. Pricing mo
 to CATEGORY, per the GDD's own tier definitions — size class is rendered pixel extent, so every rug
 was pricing as a sofa. `check-anchors` and `check-colourways` are new.
 
-**Still to do:** ~15 admin pages · store readiness.
+**Done (1 Sep, later still):** 194 items / 54 designs, and **every style can fill every required
+slot** — no brief can now be short of an option at any price. Two console tabs live in arrowadmin:
+**Content** (catalogue, briefs, rooms, diagnostics — scored with the game's own `score.js`, copied
+verbatim) and **Live Game** (the real build at four phone sizes, with its age printed).
+
+⛔ **BLOCKED, and it is a console job, not a code one:** the other ~13 admin tabs (Values, Push,
+Experiments, Analytics, Backups, Admins) all talk to Cloud Functions. Atelier's 23 callables exist
+in the repo and **none are deployed — the Cloud Functions API has never been enabled in
+`atelier-65995`**, which also needs the Blaze plan. Building those tabs before the backend exists
+would ship exactly the dead infrastructure this project keeps finding. Same gate blocks BigQuery
+analytics.
+
+**Still to do:** enable the backend, then ~13 admin tabs · store readiness.
 
 
 Firebase + liveops + two OTA streams · the full economy · ads + IAP · 15 admin pages · analytics
