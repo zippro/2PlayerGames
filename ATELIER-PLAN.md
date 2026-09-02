@@ -12,10 +12,22 @@ decisions. Art pipeline: `~/atelier-spike` (git, 22 files). Registry: `games.mjs
 ```
 Phase 0  ████████████████████  100%   art pipeline proven, 6 room plates, photoreal locked
 Phase 1  ███████████████████░   95%   content, loop and picture all verified; two studies remain
-Phase 2  █████████████████░░░   85%   full unlock ladder + OTA packs + 11 console tabs + backend live; store, paint masks, first publish to go
+Phase 2  ███████████████████░   95%   whole GDD ladder live (events · pass · piggy · profile) + pack v2 published + 13 console tabs incl. Rooms/Catalogue editors; store, paint masks, device fps to go
 Phase 3  ░░░░░░░░░░░░░░░░░░░░    0%   soft launch, TR/PL/PH
 Phase 4  ░░░░░░░░░░░░░░░░░░░░    0%   global
 ```
+
+**2026-09-02.** The ladder is complete: Limited Series events (calendar month, three themed
+commissions, a reward coins cannot buy, `events_json` override from the console), the Design
+Pass (30 steps × 5 keys, calendar-month season, paid track's pieces kept permanently — six
+pass-exclusive pieces now exist), the piggy bank (a tenth of every fee, break ≥ 1,000, capped)
+and a Profile behind the level ring. A finish now feeds the league, the pass, the bank and the
+event record; played through at level 16 and every number matched. Content pack **v2** is on
+Remote Config. The console gained a **Rooms & Anchors editor** (drag anchors on the plate,
+composited with the game's own renderer, scale re-derived from the camera, gate checks live)
+and a **Catalogue Editor** (styles/mood/facing/sale/pass-exclusive with the anti-paywall check
+re-run per change). Venue features deliberately not built: community voting and likes,
+gems-buy-items, wall paint (needs authored masks), flooring/lighting layer, §7.4 mechanics.
 
 **The game runs.** `~/atelier` · `npx vite` · brief card → design screen → 4-beat reveal →
 three-row score sheet with [Show me] → saved → next commission. Firebase is live
