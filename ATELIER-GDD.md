@@ -139,6 +139,51 @@ A 14-slot room is a chore. Five successive 3-item decisions is a pleasure. This 
 the answer to "design games are overwhelming", it teaches real design vocabulary for free, and
 it costs one array filter.
 
+**Shipped 2 Sep 2026**, and it stopped being optional the moment the surface layer landed: rooms
+went from eight slots to eleven, and eleven 44px markers on a phone-sized card is exactly the chore
+this section predicted. Each chip carries its own `done/total`, so the row doubles as the completion
+map and the meter can stay a single number.
+
+### 3.6 The surface layer — paint, flooring, and the hour
+
+**Shipped 2 Sep 2026.** Three slots every room carries: `s_wall` (paint), `s_floor` (flooring) and
+`s_light` (the hour of the day). They are catalogue items in every respect — bought once, owned
+forever, placed into a slot, scored by the same `score.js` — and differ only in how they render.
+
+| | Renders as | Priced |
+|---|---|---|
+| **Paint** | a luminance-preserving tint through an authored per-room mask | Everyday (150) — the GDD's own tier table names paints, and it has to be cheap: repainting is the reference's most-used verb, and a verb you can afford twice is not a verb |
+| **Flooring** | the same tint, through the floor mask | Statement (900) — the largest surface in the room; changing it re-reads everything standing on it |
+| **The hour** | a multiply-and-lift grade over the WHOLE card, plate and sprites together | Signature (400) |
+
+**The masks are authored, never derived.** An automatic mask — bright, low-chroma pixels above the
+floor line — was spiked and judged *do not ship*: it leaks onto cornices and window frames and
+misses the lit half of the wall. Every room instead carries traced polygons in plate-normalised
+space, with holes (a fireplace, a doorway, a window reveal) drawn as polygons inside them under
+even-odd fill. `authored: true` is provenance the render gate refuses to ship without.
+
+**The tint splits luminance at the mean.** Everything below it is diffuse and takes the target's
+colour; everything above is specular and goes toward white. Multiplying straight through — the
+spike's formula — turns a polished walnut floor into beaten copper, because a reflection takes the
+colour of the *light*, not of the surface.
+
+**The hour must grade everything at once.** Every sprite in this catalogue was generated under one
+key light and graded once in post; lighting the plate at one hour and its furniture at another is
+the collage look the light gate exists to prevent.
+
+**Cohesion counts the pieces, not the shell.** Wall, floor and hour are excluded from the Palette
+row's distinct-bucket count. Counting them would mean the game punished players for using its own
+new feature: a room already using three colours well jumps to five the instant someone paints a
+wall and lays a floor, and the cohesion curve reads five as scattered. They still count for
+adherence (an off-brief wall is very wrong), for style and for mood.
+
+**A side effect worth recording.** Authoring a floor mask per room meant tracing where each floor
+actually starts — and that revealed 24 anchors sitting *above* their room's floor line, which is why
+furniture visibly hovered. The old depth band was one range measured off six rooms and applied to
+ten. `depthBand` is now derived per room from its own floor mask; 14 anchors were mechanically
+settled, and the remaining 10 are a ratcheted debt in three rooms whose floor is too shallow for the
+arrangement they carry (§ Gates).
+
 ---
 
 ## 4. Scoring
@@ -327,6 +372,20 @@ fix (24) → no style given, scored on cohesion (29).
 
 Slot counts run 3 → 10 required, 0 → 8 optional across the same span.
 
+**Status, 2 Sep 2026 — the whole of this section is now built.**
+
+| Mechanic | State |
+|---|---|
+| tap-place · replace · remove | shipped in Phase 1 |
+| **wall colour** (from 3) · **lighting** (from 7) · **flooring** (from 8) | shipped — §3.6. Required on the schedule above, so each is *taught* rather than left as optional decoration nobody finds |
+| **undo / redo**, unlimited within a commission | shipped — a snapshot stack; every mutation routes through one commit, so nothing can change a room without being undoable |
+| **layer chips** | shipped — §3.5 |
+| **nudge** | shipped — a bounded free drag measured in METRES, rubber-banding past the envelope and settling inside it on release. `nudge: {dx:0, dy:0}` still degrades to exact tap-swap, per slot, with no code change |
+| **multi-plate** (14, 27, 35) | shipped — `rooms: [a, b]`; the second plate's slots are namespaced `p1:`, and single-plate briefs keep BARE ids so every saved design stays keyed on them |
+| **palette lock** (19, 26, 33, 40) | shipped — the tray offers only the client's five swatches. A constraint on CHOICE, not on score |
+| **two conflicting clients** (22, 30, 38) | shipped — the Brief row scores the **worse** of the two fits, never the average, and names which client is unhappy. Each second client's taste is a *neighbour* of the primary style, so a room that pleases both exists, and the anti-paywall gate re-proves it every build |
+| must-haves · avoid-list · mood axes | shipped |
+
 ---
 
 ## 8. The economy
@@ -351,6 +410,21 @@ because every placement is a purchase. Ours only has to cover the first *want*.
 **Gems buy time and choice. Gems never buy quality.** Sinks: reroll a brief constraint (5),
 instant-finish a repeat (3), coin conversion (100 → 4,000), Atelier stage skip, Limited Series
 second entry (10), wheel respin (5). Sources average ~3/day, ~90/month free.
+
+**Gems reach the catalogue through exactly one door (shipped 2 Sep 2026), and it is a door coins
+already open** — `src/lib/exchange.js`:
+
+1. **A published, fixed rate** — 40 coins a gem, printed on the button and stated in the shop. There
+   is no gem price list, so nothing can ever be gem-only by having been priced that way.
+2. **Nothing off sale is reachable** — the ~40% of the catalogue that is `forSale: false` stays
+   earn-only at any balance. That is "gems never buy quality" made executable.
+3. **Coins first, always** — a purchase spends every coin it can before it asks for a gem, so a gem
+   is the remainder and never the price.
+
+Because of (1) and (2) the anti-paywall gate does not weaken: it proves every brief reaches 5★ from
+coin-priced items alone, and gems only shorten the wait for those same items. The contrast with the
+reference is the whole point — their checkout reads *"Insufficient Funds"* to a player holding
+32,000 coins, because the gate was gems.
 
 ### 8.2 Price tiers — scarcity, not quality
 
@@ -582,12 +656,27 @@ because there is no channel through which one could arrive.**
 The only remaining free-text surface is the handle, so remove it: a generated default plus a
 picker of curated adjective+noun combinations. **Zero moderation queue, zero staffing.**
 
-| Version | Ships | Moderation load |
-|---|---|---|
-| v1 | Share card only | none |
-| v2 | Showcase feed — id-list rendered, ❤️ only, no comments, no follows. Likes pay the author 5 coins, capped 100/day. | none |
-| v3 | Voting — gated at ≥5,000 DAU, **daily challenge only, never the campaign** | ~nil |
-| never | Free-text comments. Custom handles. Uploaded images. | ∞ |
+| Version | Ships | Moderation load | State |
+|---|---|---|---|
+| v1 | Share card only | none | shipped |
+| v2 | Showcase feed — id-list rendered, ❤️ only, no comments, no follows. Likes pay the author 5 coins, capped 100/day. | none | **shipped 2 Sep 2026** |
+| v3 | Voting — gated at ≥5,000 DAU, **daily challenge only, never the campaign** | ~nil | not built — the DAU gate is not met, and building it early is how the throughput maths below gets forgotten |
+| never | Free-text comments. Custom handles. Uploaded images. | ∞ | |
+
+**How v2 ENFORCES the claim rather than asserting it** (`functions/showcase.js`):
+
+- **The handle is server-generated.** The client never sends one — it is a curated adjective + noun
+  pair derived from the player's own uid, so it is stable, pronounceable, and cannot be a slur. The
+  last free-text surface in the design is *removed*, not policed.
+- **Every field is an id or a number**, matched against a strict pattern with a length cap and a
+  count cap. Anything else is dropped rather than rejected, so an older client never loses a design.
+- **The payout is a ledger, not a balance.** The 5-coins-a-like cap of 100/day is enforced in a
+  server transaction; a cap the client applies is a cap a modified client ignores.
+- **Firestore denies all direct client access.** Every read and write goes through a callable, which
+  is where all of the above lives.
+
+A design is ~400 bytes on the wire and is re-rendered locally from the viewer's own catalogue, so
+nothing a stranger sends can draw anything the viewer's build does not already ship.
 
 The daily-challenge-only rule fixes the throughput maths that breaks everyone else: one
 submission each and ~10 votes each gives **10 votes per submission independent of DAU**, where

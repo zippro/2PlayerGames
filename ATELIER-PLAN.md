@@ -12,10 +12,53 @@ decisions. Art pipeline: `~/atelier-spike` (git, 22 files). Registry: `games.mjs
 ```
 Phase 0  ████████████████████  100%   art pipeline proven, 6 room plates, photoreal locked
 Phase 1  ███████████████████░   95%   content, loop and picture all verified; two studies remain
-Phase 2  ███████████████████░   95%   whole GDD ladder live (events · pass · piggy · profile) + pack v2 published + 13 console tabs incl. Rooms/Catalogue editors; store, paint masks, device fps to go
+Phase 2  ███████████████████░   97%   §7.4 complete (surfaces · nudge · multi-plate · palette lock · two clients), Showcase live on a real backend, gems→coins; store readiness and device fps to go
 Phase 3  ░░░░░░░░░░░░░░░░░░░░    0%   soft launch, TR/PL/PH
 Phase 4  ░░░░░░░░░░░░░░░░░░░░    0%   global
 ```
+
+**2026-09-02 (later).** The four things the Venue diff listed as *deliberately not built* are now
+built, and the difficulty ladder in GDD §7.4 is complete.
+
+**The surface layer.** Every room gained three slots — wall paint, flooring, and the hour of the
+day — introduced as REQUIREMENTS on the GDD's own schedule (wall from commission 3, hour from 7,
+floor from 8), because a permanently optional feature is one most players never find. Paint and
+flooring render as a luminance-preserving tint through **authored per-room masks**; the hour is a
+multiply-and-lift grade over the whole card. The automatic masks that were judged *do not ship* are
+still not shipped: all twenty masks were traced by hand against gridded plates, and every one was
+composited and looked at. `check-render` now paints a board and fails if the masks do not move
+pixels — which makes it the one gate that can see this feature failing by doing nothing at all.
+
+**Two corrections the real pixels forced.** The spike's tint formula turns a polished walnut floor
+into beaten copper: a reflection takes the colour of the light, not of the surface. Luminance is now
+split at the mean, diffuse toward the target and specular toward white. And the parlour's first door
+mask was the width of its whole right wall, so the wall it was meant to cut a door out of was never
+painted at all. Both were invisible in the numbers and obvious in a composite.
+
+**A defect the masks exposed.** Tracing where each floor starts revealed that the depth band — one
+range measured off six rooms and applied to ten — let **24 anchors sit above their room's floor
+line**, which is why furniture visibly hovered (unmissable on a small Showcase card). Each room now
+derives `depthBand` from its own floor mask; 14 anchors were mechanically settled, and
+`settle-anchors` **rolls a room back rather than ship one it made worse** — three rooms have a floor
+too shallow for the arrangement they carry, which is a layout decision for a person in the Rooms
+editor. The remaining 10 are a ratchet in `check-anchors`: loud every build, failing if it grows.
+
+**Community, without a moderation queue.** The Showcase (GDD §12 v2) is live on real infrastructure
+— four callables on atelier-65995, anonymous auth enabled, Firestore denying all direct client
+access, and the composite index the feed needs. A design travels as a list of item ids and is
+re-rendered on the viewer's own device. The handle is generated SERVER-side from the player's uid,
+so the last free-text surface does not exist; every field is matched against an id pattern; the
+5-coins-a-like payout is capped at 100/day in a transaction, because a cap the client applies is a
+cap a modified client ignores. Voting (v3) is deliberately still not built — its gate is ≥5,000 DAU.
+
+**Gems buy items now, through one door coins already open.** A published fixed rate (40 coins a
+gem), coins always spent first, and nothing `forSale: false` reachable at any balance. The
+anti-paywall gate is unweakened and still proves all 40 briefs reach 5★ from coin-priced items alone.
+
+**Also shipped:** unlimited undo/redo; the layer chips (§3.5 — which eleven-slot rooms made
+mandatory rather than nice); the bounded nudge drag, measured in metres; multi-plate commissions on
+three briefs; palette lock on four; and a second, conflicting client on three, scored as the WORSE
+of the two fits and naming which client is unhappy. **15 gates green, 342 negative tests.**
 
 **2026-09-02.** The ladder is complete: Limited Series events (calendar month, three themed
 commissions, a reward coins cannot buy, `events_json` override from the console), the Design
@@ -26,8 +69,10 @@ event record; played through at level 16 and every number matched. Content pack 
 Remote Config. The console gained a **Rooms & Anchors editor** (drag anchors on the plate,
 composited with the game's own renderer, scale re-derived from the camera, gate checks live)
 and a **Catalogue Editor** (styles/mood/facing/sale/pass-exclusive with the anti-paywall check
-re-run per change). Venue features deliberately not built: community voting and likes,
-gems-buy-items, wall paint (needs authored masks), flooring/lighting layer, §7.4 mechanics.
+re-run per change). ~~Venue features deliberately not built: community voting and likes,
+gems-buy-items, wall paint (needs authored masks), flooring/lighting layer, §7.4 mechanics.~~ **All
+five shipped later the same day — see the entry above.** What is still deliberately unbuilt is
+community VOTING (§12 v3, gated at ≥5,000 DAU) and free-text anything, which is the "never" row.
 
 **The game runs.** `~/atelier` · `npx vite` · brief card → design screen → 4-beat reveal →
 three-row score sheet with [Show me] → saved → next commission. Firebase is live
@@ -228,9 +273,16 @@ project. 238 negative tests, thirteen gates.
 
 **Still to do — and who:** first real publish (`firebase deploy --only hosting` from ~/atelier, then
 the Publish tab) · link BigQuery on atelier-65995 (console) · sign in to the console (super-admin
-self-creates) · push arrowadmin to main (branches deploy nothing) · authored wall-paint masks
-(content pass, ~20 min/room) · store readiness (keystore off-machine, listings, screenshots) ·
-the human studies (calibration ρ ≥ 0.65, 8-person playtest) and a Galaxy M13 frame-rate read.
+self-creates) · push arrowadmin to main (branches deploy nothing) · ~~authored wall-paint masks~~
+**done — all 20 traced and composited** · store readiness (keystore off-machine, listings,
+screenshots) · the human studies (calibration ρ ≥ 0.65, 8-person playtest) and a Galaxy M13
+frame-rate read.
+
+**One new job for a person, with a number on it:** three rooms (café, dining, Paris living) have a
+floor too shallow for the arrangement they carry, so 10 anchors still sit above their floor line and
+their furniture hovers. `node scripts/settle-anchors.mjs --dry` lists them; the console's Rooms &
+Anchors editor now paints the plate and draws the masks, so the fix is a layout pass with an eye on
+it. `check-anchors` holds the count at 10 and fails the build if it grows.
 
 
 Firebase + liveops + two OTA streams · the full economy · ads + IAP · 15 admin pages · analytics
