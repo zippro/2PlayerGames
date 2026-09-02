@@ -12,7 +12,7 @@ decisions. Art pipeline: `~/atelier-spike` (git, 22 files). Registry: `games.mjs
 ```
 Phase 0  ████████████████████  100%   art pipeline proven, 6 room plates, photoreal locked
 Phase 1  ███████████████████░   95%   content, loop and picture all verified; two studies remain
-Phase 2  ██████████████░░░░░░   70%   meta systems + The Eye + portraits + wall art live; backend, paint masks, store to go
+Phase 2  █████████████████░░░   85%   full unlock ladder + OTA packs + 11 console tabs + backend live; store, paint masks, first publish to go
 Phase 3  ░░░░░░░░░░░░░░░░░░░░    0%   soft launch, TR/PL/PH
 Phase 4  ░░░░░░░░░░░░░░░░░░░░    0%   global
 ```
@@ -204,8 +204,21 @@ play.
 with authored per-room masks (content pass, ~20 min/room). Mirrors' frame colourways all measure
 the same swatch (glass dominates) — shipped as single colourways.
 
-**Still to do:** enable the backend (Cloud Functions API + Blaze), then ~13 admin tabs · authored
-paint masks · the Studio (Atelier meta, L3) as a real screen · store readiness.
+**Done (2 Sep, evening):** the whole unlock ladder is real — help systems (Designer's Eye, Consult
+metered from progress, Reroll, Auto-Style from the shelf), Shop + 8 Collections with Keystones off
+sale, the Studio (8 stages at 3000×1.35ⁿ), Daily Gift, Weekly League on effort, Settings with
+Restore Purchases; first-commission coach marks, double-tap zoom, returning clients who remember.
+**Over-the-air content works end to end**: a versioned pack, validated whole, cached offline, art
+resolving to the pack's base; `npm run build:pack` + hosting deploy + the Publish tab's callable.
+**Backend live** — 22 callables on atelier-65995 (Blaze was on; the deploy enabled the API; three
+Worm Maze strings purged and now gated). **Console: eleven tabs**, all verified against the live
+project. 238 negative tests, thirteen gates.
+
+**Still to do — and who:** first real publish (`firebase deploy --only hosting` from ~/atelier, then
+the Publish tab) · link BigQuery on atelier-65995 (console) · sign in to the console (super-admin
+self-creates) · push arrowadmin to main (branches deploy nothing) · authored wall-paint masks
+(content pass, ~20 min/room) · store readiness (keystore off-machine, listings, screenshots) ·
+the human studies (calibration ρ ≥ 0.65, 8-person playtest) and a Galaxy M13 frame-rate read.
 
 
 Firebase + liveops + two OTA streams · the full economy · ads + IAP · 15 admin pages · analytics
