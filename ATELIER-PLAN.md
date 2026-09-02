@@ -12,7 +12,7 @@ decisions. Art pipeline: `~/atelier-spike` (git, 22 files). Registry: `games.mjs
 ```
 Phase 0  ████████████████████  100%   art pipeline proven, 6 room plates, photoreal locked
 Phase 1  ███████████████████░   95%   content, loop and picture all verified; two studies remain
-Phase 2  ██████████░░░░░░░░░░   50%   economy, monetisation, content, 2 admin tabs; backend + store to go
+Phase 2  ██████████████░░░░░░   70%   meta systems + The Eye + portraits + wall art live; backend, paint masks, store to go
 Phase 3  ░░░░░░░░░░░░░░░░░░░░    0%   soft launch, TR/PL/PH
 Phase 4  ░░░░░░░░░░░░░░░░░░░░    0%   global
 ```
@@ -189,7 +189,23 @@ in the repo and **none are deployed — the Cloud Functions API has never been e
 would ship exactly the dead infrastructure this project keeps finding. Same gate blocks BigQuery
 analytics.
 
-**Still to do:** enable the backend, then ~13 admin tabs · store readiness.
+**Done (2 Sep):** the game has a HOME. AtelierHome is the studio — XP level ring (GDD §7.3 curve
+exact), streak with a monthly grace day + day-2 comeback gift, ten named chapters with client
+portraits and a claimable gift (+500/+3 gems/one exclusive colourway off sale), the daily commission
+(seeded by local date, 400 + 100 XP, never moves the campaign pointer), level-locked tabs, the
+starter bundle + remove-ads offers — and **The Eye**, an original daily taste-trainer: two finished
+rooms, which does the scorer rate higher, reveal quotes the scorer's reason. All on the real
+score.js. 20 client portraits, 4 wall-art designs on a wall anchor in 9 rooms, per-design facing
+(lamp reach measured per SKU). Verified by playing every loop in the browser, not by gates alone —
+four defects (no XP paid, Eye "closed", Eye unpaid, boot splash over the studio) only showed up in
+play.
+
+**Verdicts:** wall PAINT spiked — automatic masks leak onto cornices and miss the lit wall; ship only
+with authored per-room masks (content pass, ~20 min/room). Mirrors' frame colourways all measure
+the same swatch (glass dominates) — shipped as single colourways.
+
+**Still to do:** enable the backend (Cloud Functions API + Blaze), then ~13 admin tabs · authored
+paint masks · the Studio (Atelier meta, L3) as a real screen · store readiness.
 
 
 Firebase + liveops + two OTA streams · the full economy · ads + IAP · 15 admin pages · analytics
