@@ -58,7 +58,7 @@ anti-paywall gate is unweakened and still proves all 40 briefs reach 5★ from c
 **Also shipped:** unlimited undo/redo; the layer chips (§3.5 — which eleven-slot rooms made
 mandatory rather than nice); the bounded nudge drag, measured in metres; multi-plate commissions on
 three briefs; palette lock on four; and a second, conflicting client on three, scored as the WORSE
-of the two fits and naming which client is unhappy. **15 gates green, 342 negative tests.**
+of the two fits and naming which client is unhappy. **14 gates green, 340 negative tests.**
 
 **2026-09-02.** The ladder is complete: Limited Series events (calendar month, three themed
 commissions, a reward coins cannot buy, `events_json` override from the console), the Design
