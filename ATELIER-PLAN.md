@@ -278,6 +278,21 @@ self-creates) · push arrowadmin to main (branches deploy nothing) · ~~authored
 screenshots) · the human studies (calibration ρ ≥ 0.65, 8-person playtest) and a Galaxy M13
 frame-rate read.
 
+**2026-09-03.** Atelier has a **playable ad** — it was the last game in the studio without one. It is
+GENERATED from the shipped content and the shipped renderer (`npm run playable`, six network builds,
+237 KB against Meta's 2 MB cap) rather than authored in the console, so the creative cannot drift
+from the product; the console tab previews and hands over the files. Playing it found three faults
+no review would have: the end card was unreachable on any host that throttles requestAnimationFrame,
+the first cut showcased one of the three known floating-anchor rooms, and it ended on **Worm Maze's
+app icon**.
+
+⛔ **THE ICONS ARE ANOTHER GAME'S, and this is a store blocker.** `public/icon-192.webp`,
+`icon-512.webp`, `apple-touch-icon.png` and the **Android launcher** are all still Worm Maze's worms
+from the clone — the launcher is byte-identical. Only `logo-atelier.webp` is Atelier's.
+`npm run check:icons` dHashes this game's identity art against every sibling repo and now fails
+`build:aab` and `build:ipa` (deliberately not `prebuild`, so it blocks a store build and not a day).
+**Real icons are an art job and nothing should be uploaded before they exist.**
+
 **One new job for a person, with a number on it:** three rooms (café, dining, Paris living) have a
 floor too shallow for the arrangement they carry, so 10 anchors still sit above their floor line and
 their furniture hovers. `node scripts/settle-anchors.mjs --dry` lists them; the console's Rooms &
