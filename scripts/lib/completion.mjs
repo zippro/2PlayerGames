@@ -131,10 +131,19 @@ const rayToEdge = (points, gridW, gridH) => {
 // ordered cells of a path
 function expandCells(points){ const cells=[]; for(let i=0;i<points.length-1;i++){ let[x1,y1]=points[i]; const[x2,y2]=points[i+1]; const dx=Math.sign(x2-x1),dy=Math.sign(y2-y1);
   while(x1!==x2||y1!==y2){ cells.push([x1,y1]); x1+=dx;y1+=dy; } } cells.push([...points[points.length-1]]); return cells; }
-// split a path at a given cell, dropping that one cell → keeps both pieces (≥1 length each)
-function splitAtCell(points, clashKey){ const cells=expandCells(points); const idx=cells.findIndex(c=>K(c[0],c[1])===clashKey); if(idx<0)return [];
+// split a path at a given cell, dropping that one cell. Keeps only pieces of >= minCells cells — a
+// piece shorter than that is a "stub" (a head with barely a body: the exact 1-grid / turning-only
+// / head-only arrow the design must avoid), so we discard it rather than keep it. minCells=2 is the
+// old behaviour (keep everything); the deadlock splitter passes MIN_ARROW_CELLS to suppress stubs.
+function splitAtCell(points, clashKey, minCells=2){ const cells=expandCells(points); const idx=cells.findIndex(c=>K(c[0],c[1])===clashKey); if(idx<0)return [];
   const out=[]; const before=cells.slice(0,idx), after=cells.slice(idx+1);
-  if(before.length>=2) out.push(simplifyPts(before)); if(after.length>=2) out.push(simplifyPts(after)); return out; }
+  if(before.length>=minCells) out.push(simplifyPts(before)); if(after.length>=minCells) out.push(simplifyPts(after)); return out; }
+// Minimum cells for a "real" arrow. Arrows below this read as head-only / 1-grid stubs, which the
+// user rejects, so the design solver both avoids CREATING them (splitAtCell) and prunes any that
+// survive from the trace/overlap-trim/reshape steps before returning. Removal only frees corridors,
+// so pruning never breaks the solvability guarantee.
+const MIN_ARROW_CELLS = 3;
+const pruneStubs = (list) => list.filter(a => cellsOf(a.points).size >= MIN_ARROW_CELLS);
 const distToEdge = (points,gridW,gridH)=> rayToEdge(points,gridW,gridH).length;
 // a path is simple if it never revisits a cell
 function isSimple(points){ const seen=new Set(); for(let i=0;i<points.length-1;i++){ let[x1,y1]=points[i]; const[x2,y2]=points[i+1]; const dx=Math.sign(x2-x1),dy=Math.sign(y2-y1);
@@ -176,7 +185,7 @@ export function designSolvable(arrowsIn, gridW, gridH, opts={}){
   // arrow (no removal). Only if none exists do we fall through to the reshape/peel path.
   const sa = solveOrientations(arrows, gridW, gridH, { timeoutMs: opts.saMs ?? 1500, noSelfBlock: true });
   if (sa.solved){
-    const out = arrows.map((a,i)=> sa.orient[i] ? { id:a.id, points:[...a.points].reverse() } : { id:a.id, points:a.points });
+    const out = pruneStubs(arrows.map((a,i)=> sa.orient[i] ? { id:a.id, points:[...a.points].reverse() } : { id:a.id, points:a.points }));
     out.forEach((a,i)=>a.id='a'+String(i+1).padStart(2,'0'));
     return { arrows: out, edits, solved:true, removed: out.length, total: arrowsIn.length };
   }
@@ -216,7 +225,7 @@ export function designSolvable(arrowsIn, gridW, gridH, opts={}){
       let done=false;
       for (const atStart of [true,false]){ const e = atStart? B.points[0] : B.points[B.points.length-1];
         if (K(e[0],e[1])===c && reshape(B,atStart)){ edits.push({op:'shorten',id:B.id}); done=true; break; } }
-      if (!done){ const pieces = splitAtCell(B.points, c);
+      if (!done){ const pieces = splitAtCell(B.points, c, MIN_ARROW_CELLS);
         rmArrow(B); remaining.splice(remaining.indexOf(B),1);
         for (const pp of pieces){ const na={ id:B.id, points:pp, cells:cellsOf(pp) }; remaining.push(na); for(const cc of na.cells) occ.set(cc,na); }
         edits.push({op:'split',id:B.id}); done=true; }
@@ -229,7 +238,7 @@ export function designSolvable(arrowsIn, gridW, gridH, opts={}){
   }
   // any leftover (guard hit) → drop, keeps the guarantee
   for(const a of remaining) edits.push({op:'drop',id:a.id});
-  const outArrows = [...oriented.entries()].map(([id,points])=>({id,points}));
+  const outArrows = pruneStubs([...oriented.entries()].map(([id,points])=>({id,points})));
   outArrows.forEach((a,i)=>a.id='a'+String(i+1).padStart(2,'0'));
   return { arrows: outArrows, edits, solved:true, removed: outArrows.length, total: arrowsIn.length };
 }

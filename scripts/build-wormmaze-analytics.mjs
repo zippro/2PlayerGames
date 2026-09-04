@@ -55,6 +55,11 @@ const ecpmOf = (rev, imp) => imp ? Math.round((rev / imp) * 1000 * 100) / 100 : 
 
 // Same query set as Arrow's builder (TMO logs the same event names — cloned lib/events.js),
 // but assembled into the wormmaze-analytics.html contract.
+// JOURNEY (the timed ladder) logs level_* with ids 1..N that collide with the campaign's. Its
+// events carry `mode:'journey'`; every level-keyed query below excludes them, or the campaign
+// funnel silently absorbs the ladder (Journey level 7 counted as campaign level 7).
+const CAMPAIGN_ONLY = "AND NOT EXISTS (SELECT 1 FROM UNNEST(event_params) mp WHERE mp.key='mode' AND mp.value.string_value='journey')";
+
 function buildData(PLAT) {
   const levelsRows = bq(`
     WITH per_level AS (
@@ -63,7 +68,7 @@ function buildData(PLAT) {
         COUNT(DISTINCT IF(event_name='level_complete', user_pseudo_id, NULL)) AS completes,
         COUNTIF(event_name='level_fail') AS fails
       FROM ${T}
-      WHERE ${SUF} ${PLAT} AND event_name IN ('level_start','level_complete','level_fail')
+      WHERE ${SUF} ${PLAT} ${CAMPAIGN_ONLY} AND event_name IN ('level_start','level_complete','level_fail')
       GROUP BY level )
     SELECT level, starts, completes, fails,
       ROUND(100*SAFE_DIVIDE(completes, starts), 1) AS completionRate,
@@ -74,7 +79,7 @@ function buildData(PLAT) {
     WITH lv AS (
       SELECT user_pseudo_id, event_name, event_timestamp,
         (SELECT COALESCE(value.int_value, CAST(value.double_value AS INT64)) FROM UNNEST(event_params) WHERE key='level') AS level
-      FROM ${T} WHERE ${SUF} ${PLAT} AND event_name IN ('level_start','level_complete') ),
+      FROM ${T} WHERE ${SUF} ${PLAT} ${CAMPAIGN_ONLY} AND event_name IN ('level_start','level_complete') ),
     s AS (SELECT user_pseudo_id, level, MIN(event_timestamp) t FROM lv WHERE event_name='level_start'    GROUP BY 1,2),
     c AS (SELECT user_pseudo_id, level, MIN(event_timestamp) t FROM lv WHERE event_name='level_complete' GROUP BY 1,2)
     SELECT s.level, APPROX_QUANTILES((c.t - s.t)/1e6, 100)[OFFSET(50)] AS med
@@ -93,14 +98,14 @@ function buildData(PLAT) {
         SELECT user_pseudo_id,
           (SELECT COALESCE(value.int_value, CAST(value.double_value AS INT64)) FROM UNNEST(event_params) WHERE key='level') AS level,
           ROW_NUMBER() OVER (PARTITION BY user_pseudo_id ORDER BY event_timestamp DESC) AS rn
-        FROM ${T} WHERE ${SUF_FRESH} ${PLAT} AND event_name='level_start'
+        FROM ${T} WHERE ${SUF_FRESH} ${PLAT} ${CAMPAIGN_ONLY} AND event_name='level_start'
           AND (SELECT COALESCE(value.int_value, CAST(value.double_value AS INT64)) FROM UNNEST(event_params) WHERE key='level') IS NOT NULL
       ) WHERE rn=1 ),
     ufirst AS (
       SELECT user_pseudo_id,
         (SELECT COALESCE(value.int_value, CAST(value.double_value AS INT64)) FROM UNNEST(event_params) WHERE key='level') AS level,
         MIN(PARSE_DATE('%Y%m%d', event_date)) AS first_date
-      FROM ${T} WHERE ${SUF_FRESH} ${PLAT} AND event_name='level_start'
+      FROM ${T} WHERE ${SUF_FRESH} ${PLAT} ${CAMPAIGN_ONLY} AND event_name='level_start'
         AND (SELECT COALESCE(value.int_value, CAST(value.double_value AS INT64)) FROM UNNEST(event_params) WHERE key='level') IS NOT NULL
       GROUP BY 1,2 ),
     elig AS (
@@ -205,7 +210,7 @@ const dlRows = bq(`
   SELECT FORMAT_DATE('%Y-%m-%d', PARSE_DATE('%Y%m%d', event_date)) AS date,
     (SELECT COALESCE(value.int_value, CAST(value.double_value AS INT64)) FROM UNNEST(event_params) WHERE key='level') AS level,
     COUNT(DISTINCT user_pseudo_id) AS starts
-  FROM ${T} WHERE ${SUF} AND event_name='level_start'
+  FROM ${T} WHERE ${SUF} ${CAMPAIGN_ONLY} AND event_name='level_start'
     AND (SELECT COALESCE(value.int_value, CAST(value.double_value AS INT64)) FROM UNNEST(event_params) WHERE key='level') IS NOT NULL
   GROUP BY date, level`);
 const dailyLevels = {};

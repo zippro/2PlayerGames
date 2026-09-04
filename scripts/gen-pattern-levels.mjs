@@ -36,7 +36,7 @@ const MIN_CELLS = 3;          // no arrow shorter than this (user: no short arro
 const SEEDS_PER_SLOT = 6;     // best-of-K candidates per level slot
 
 // ── deterministic RNG ──
-function mulberry32(seed) {
+export function mulberry32(seed) {
   let a = seed >>> 0;
   return function () {
     a |= 0; a = (a + 0x6D2B79F5) | 0;
@@ -251,7 +251,7 @@ function pCircuit(w, h, rng, { lane = 3 } = {}) {
   return paths;
 }
 
-const FAMILIES = [
+export const FAMILIES = [
   { name: 'rings',    gen: pRings,    ease: 0.30 },
   { name: 'parquet',  gen: pParquet,  ease: 0.35 },
   { name: 'bricks',   gen: pBricks,   ease: 0.30 },
@@ -320,7 +320,7 @@ function fill(paths, used, w, h, rng, amount) {
 }
 
 // ── strict verifier (same invariants as gen-daily + min length) ──
-function verifyStrict(level) {
+export function verifyStrict(level) {
   const { gridW, gridH, arrows } = level;
   const seen = new Set();
   for (const a of arrows) {
@@ -359,7 +359,7 @@ function verifyStrict(level) {
 }
 
 // ── build one candidate level ──
-function buildCandidate(family, w, h, seed, fillAmount) {
+export function buildCandidate(family, w, h, seed, fillAmount) {
   const rng = mulberry32(seed);
   const params = {};
   // gentle per-seed param jitter for variety
@@ -400,7 +400,7 @@ function buildCandidate(family, w, h, seed, fillAmount) {
 
 // ── campaign plan: 10 blocks × 10 slots; sizes grow, each block spans easy→hard ──
 // Slot targets within a block (intrinsic difficulty score to aim for):
-const SLOT_TARGETS = [0.15, 0.25, 0.35, 0.40, 0.50, 0.55, 0.62, 0.70, 0.78, 0.88];
+export const SLOT_TARGETS = [0.15, 0.25, 0.35, 0.40, 0.50, 0.55, 0.62, 0.70, 0.78, 0.88];
 
 function sizeFor(blockIdx, slotIdx, rng) {
   // early blocks small, late blocks large; harder slots slightly bigger + fuller
@@ -481,4 +481,6 @@ async function main() {
   console.log(`\nwrote ${results.length} levels ${fromId}–${toId} → lib/arrowLevels.js (backup .bak)`);
 }
 
-main();
+// Run only when invoked directly (this module is also imported by gen-reserve-levels.mjs).
+import { pathToFileURL } from 'url';
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();

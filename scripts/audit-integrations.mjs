@@ -28,7 +28,12 @@ const ONLY = (() => { const i = process.argv.indexOf('--game'); return i >= 0 ? 
 
 // Project the registry into the shape the checks use. Adding a game to games.mjs makes it audited here
 // automatically — no edit to this file.
-const GAMES = REGISTRY.filter((g) => !ONLY || g.key === ONLY).map((g) => ({
+// `external: true` games (e.g. Vikidoku) are not built from this shell at all — they ship from their
+// own repo with their own Firebase, ads and CI. There is no local checkout to inspect, so they are
+// skipped rather than audited against file paths that will never exist. Auditing them here would
+// report failures about a layout they were never supposed to have.
+const EXTERNAL = REGISTRY.filter((g) => g.external && (!ONLY || g.key === ONLY));
+const GAMES = REGISTRY.filter((g) => (!ONLY || g.key === ONLY) && !g.external).map((g) => ({
   key: g.key, name: g.name, dir: join(H, g.dir), project: g.firebaseProject,
   bundle: g.bundle.android, bundleIos: g.bundle.ios, dataset: g.bqDataset, live: g.live || {},
   unity: !!g.unity,
@@ -206,6 +211,18 @@ for (const { game, checks } of results) {
     }
   }
 }
+// Name the externally-shipped games so they are visibly "not audited here", never silently absent.
+for (const g of EXTERNAL) {
+  console.log('━'.repeat(78));
+  console.log(`  ${g.name}   (${g.bundle.android} · ${g.firebaseProject})`);
+  console.log('━'.repeat(78));
+  console.log('\n  Ships from its own repo — not audited here.');
+  console.log(`    ${g.repo || 'external repo'}`);
+  console.log('    Its Firebase, ads, Remote Config and store pipeline live in that repo, so this');
+  console.log("    audit's file checks don't apply. The console embeds its own build instead:");
+  console.log('    cd ~/arrowadmin && node scripts/sync-vikidoku-game.mjs\n');
+}
+
 console.log('\n' + '═'.repeat(78));
 const allFails = results.flatMap(r => Object.entries(r.checks).flatMap(([cat, cs]) => cs.filter(c => c.status === 'fail').map(c => `${r.game.name} · ${cat} · ${c.id}: ${c.detail}`)));
 if (allFails.length) { console.log(`  ❌ ${allFails.length} FAILING RIGHT NOW:`); allFails.forEach(f => console.log('     • ' + f)); }

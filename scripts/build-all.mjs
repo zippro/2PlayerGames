@@ -4,11 +4,16 @@
 // validate after, restore on any regression). Usage: node scripts/build-all.mjs [--dry] [--from N --to M]
 import { readFileSync, writeFileSync, copyFileSync, existsSync } from 'fs';
 import { buildLevel, levelToBlock } from './lib/build-level.mjs';
+import { refine } from './lib/level-quality.mjs';
 
 const args = process.argv.slice(2);
 const dry = args.includes('--dry');
 const opt = (n,d)=>{ const i=args.indexOf('--'+n); return i>=0?parseInt(args[i+1]):d; };
 const FROM = opt('from',1), TO = opt('to',200);
+// Quality rule (level-quality.mjs) applies to NEW levels only: after tracing, refine() deletes short
+// "head-only" stubs + 1-cell arrows, fills meaningless empty space with LONG turning arrows, and keeps
+// escape directions varied — all while staying solvable. Existing levels (< this id) are untouched.
+const REFINE_FROM = opt('refine-from', 500);
 
 const LEVELS_FILE = 'lib/arrowLevels.js';
 const loadLevels = (bust='') => import('../' + LEVELS_FILE + (bust?'?t='+bust:''));   // ESM-correct (re)load
@@ -16,7 +21,7 @@ const mod0 = await loadLevels();
 const existing = mod0.LEVELS;
 const { canArrowEscape, getArrowCells } = mod0;
 const knownDims = new Map(existing.map(l=>[l.id,[l.gridW,l.gridH]]));
-const refPath = (id)=>{ const r = id<=50?'1-50':id<=100?'51-100':id<=150?'101-150':id<=200?'151-200':id<=250?'201-250':'251-300'; return `app/Screenshots/${r}/${id}.png`; };
+const refPath = (id)=>{ const r = id<=50?'1-50':id<=100?'51-100':id<=150?'101-150':id<=200?'151-200':id<=250?'201-250':id<=300?'251-300':id<=350?'301-350':id<=400?'351-400':id<=450?'401-450':id<=500?'451-500':id<=600?'501-600':'601-700'; return `app/Screenshots/${r}/${id}.png`; };
 
 const CONC = 6;
 const ids = []; for(let i=FROM;i<=TO;i++) if(existsSync(refPath(i))) ids.push(i);
@@ -27,7 +32,10 @@ for (let i=0;i<ids.length;i+=CONC){
   const batch = ids.slice(i,i+CONC);
   await Promise.all(batch.map(async id=>{
     const [w,h] = knownDims.get(id) || [null,null];
-    try { const { level, report } = await buildLevel(refPath(id), id, w, h); results.set(id,{level,report}); }
+    try { const { level, report } = await buildLevel(refPath(id), id, w, h);
+      if (id >= REFINE_FROM) { const rf = refine(level); results.set(id,{level:rf.level,report,quality:{pass:rf.pass,violations:rf.violations,stats:rf.stats}}); }
+      else results.set(id,{level,report});
+    }
     catch(e){ results.set(id,{error:e.message}); }
   }));
   process.stdout.write(`\r  built ${Math.min(i+CONC,ids.length)}/${ids.length}`);
@@ -53,17 +61,23 @@ function verify(level){
 }
 
 // ─── summary ───
-let okSolve=0, okClean=0, okSelf=0, simSum=0, n=0, totMs=0;
-const rows=[];
+let okSolve=0, okClean=0, okSelf=0, simSum=0, n=0, totMs=0, okQual=0, nQual=0;
+const rows=[], qualFails=[];
 for (const id of ids){
   const r=results.get(id);
   if (r.error){ rows.push(`${id}\tERROR ${r.error}`); continue; }
   const v=verify(r.level); n++; totMs+=r.report.ms; simSum+=r.report.similarity;
   if(v.solvable)okSolve++; if(v.overlaps===0)okClean++; if(v.self===0)okSelf++;
-  rows.push(`${String(id).padEnd(4)} ${r.report.grid.padEnd(7)} ${String(r.report.finalArrows).padStart(3)}arr  sim ${String(r.report.similarity).padStart(5)}%  ${r.report.band.padEnd(7)} ${v.solvable?'solv✓':'STUCK'+v.stuck} ${v.overlaps===0?'clean✓':'OV'+v.overlaps} ${v.self===0?'self✓':'SELF'+v.self}  ${r.report.ms}ms`);
+  let qtag='';
+  if (r.quality){ nQual++; if(r.quality.pass){okQual++; qtag=' rules✓';} else { qtag=' RULES✗'; qualFails.push(`${id}: ${r.quality.violations.join('; ')}`); }
+    const s=r.quality.stats; qtag+=` [${s.arrows}arr ${Math.round(s.fill*100)}%fill ${Math.round(s.maxDirShare*100)}%dir ${Math.round(s.turnShare*100)}%turn]`;
+  }
+  const grid = r.quality ? r.quality.stats.grid : r.report.grid;
+  rows.push(`${String(id).padEnd(4)} ${grid.padEnd(7)} ${v.solvable?'solv✓':'STUCK'+v.stuck} ${v.overlaps===0?'clean✓':'OV'+v.overlaps} ${v.self===0?'self✓':'SELF'+v.self}${qtag}`);
 }
 console.log(rows.join('\n'));
-console.log(`\n${n} levels | solvable ${okSolve}/${n} | overlap-free ${okClean}/${n} | self-clean ${okSelf}/${n} | mean similarity ${(simSum/n).toFixed(1)}% | avg ${(totMs/n).toFixed(0)}ms`);
+if (qualFails.length){ console.log('\nQUALITY VIOLATIONS:\n'+qualFails.join('\n')); }
+console.log(`\n${n} levels | solvable ${okSolve}/${n} | overlap-free ${okClean}/${n} | self-clean ${okSelf}/${n}${nQual?` | rules-pass ${okQual}/${nQual}`:''} | avg ${(totMs/n).toFixed(0)}ms`);
 
 if (dry){ console.log('\n--dry: not writing.'); process.exit(0); }
 if (okSolve!==n || okClean!==n || okSelf!==n){ console.error(`\n✗ ${n-okSolve} unsolvable / ${n-okClean} overlapping / ${n-okSelf} self-cross/block — NOT writing.`); process.exit(1); }
