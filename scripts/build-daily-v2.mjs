@@ -25,7 +25,7 @@ import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 import { solve, getArrowCells } from '../lib/arrowLevels.js';
 import { designSolvable } from './lib/completion.mjs';
-import { refine, cleanValid, duplicateIds } from './lib/level-quality.mjs';
+import { refine, cleanValid, duplicateIds, RULES } from './lib/level-quality.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
@@ -36,8 +36,25 @@ const TARGET = parseFloat(arg('target', '0.92'));
 const TRIES  = parseInt(arg('tries', '4'), 10);
 const FILLMS = parseInt(arg('fillms', '60000'), 10);
 const OUT    = arg('out', join(ROOT, 'scratch-daily-v2'));
-const REDO   = arg('redo', join(ROOT, 'scratch-daily-redo'));   // v1-refined rectangles, the bar to beat
+// The v1-refined fallback is now OPT-IN (--redo <dir>). It preferred whichever board was DENSER, and
+// with the stroke knobs on that silently discarded every tuned rectangle: a sweep showed all 8 rect
+// days coming back "kept v1-refined 8" with the old 17.8% short-and-winding profile, so the tuning
+// could not reach the very days it was aimed at. Density is no longer the only axis worth winning.
+const REDO   = arg('redo', '');
 const slice  = arg('slice', null);
+
+// ── SWEEP / LENGTH KNOBS ──────────────────────────────────────────────────────────────────────
+// Measured against the studio's own best content: campaign 1000-1500 runs 9.0% short-and-winding
+// arrows (<=6 cells with 2+ turns), 14.5% long arrows (20+) and a 11.86-cell mean, while the daily
+// sat at 18.0% / 7.1% / 8.85 — hand-made-typical for curliness but the shortest strokes anywhere in
+// the game. Nearly half the daily's arrows were <=6 cells because the gap fill packs with 3-cell
+// pieces. These raise the floor on fill pieces and the share of long winders in the maze walk.
+// They trade density for stroke length, so they are swept, not guessed (--sweep below).
+const FILL_MIN = parseInt(arg('fillmin', '0'), 10);      // 0 = leave RULES.FILL_MIN_LEN alone
+const SEG_LONG = parseFloat(arg('seglong', '0'));        // 0 = leave RULES.SEG_LONG_P alone
+const LONG_MULT = parseFloat(arg('longmult', '1'));      // scales each theme's longChance
+if (FILL_MIN) RULES.FILL_MIN_LEN = FILL_MIN;
+if (SEG_LONG) RULES.SEG_LONG_P = SEG_LONG;
 
 // ── verbatim from gen-daily-challenges.mjs: same tiers, cycle, themes, seeds ──────────────────
 const TIERS = {
@@ -86,7 +103,15 @@ function normalised(shape) {
 const SHAPE_ROTA = ['ellipse', 'diamond', 'heart', 'hexagon', 'octagon', 'cross'];
 // ~3 shaped days in 7 (positions 2, 4, 6 of each week from the epoch), cycling the six shapes so
 // the same silhouette comes back roughly every fortnight — variety without a gimmick every day.
+// --shapes off forces every day to a full rectangle. Needed for TAKE ME OUT: its picture-reveal
+// paints EVERY grid cell — cells no arrow covers get a spur or a round "dab" from the nearest arrow
+// when it escapes (computeOrphanFills). On a rectangle that is ~217 cells (13%, the normal case), but
+// a silhouette leaves 569-1060 (31-55%), so TMO would carpet the outside of the shape in paint dabs:
+// the picture gets revealed anyway, the silhouette never reads as a shape, and it looks like splatter.
+// Worm Maze has no such reveal, so it takes the shaped boards unchanged.
+const SHAPES_OFF = (arg('shapes', '') === 'off');
 function shapeFor(date) {
+  if (SHAPES_OFF) return 'rect';
   const di = dayIndexOf(date), pos = di % 7, slot = [2, 4, 6].indexOf(pos);
   if (slot < 0) return 'rect';
   return SHAPE_ROTA[(Math.floor(di / 7) * 3 + slot) % SHAPE_ROTA.length];
@@ -153,7 +178,8 @@ function buildOne(date) {
   let best = null;
   for (let attempt = 0; attempt < TRIES; attempt++) {
     const rng = mulberry32(baseHash + attempt * 7919);
-    const maze = genMazeMasked(tier.gridW, tier.gridH, rng, tier.dens, THEMES[theme].longChance, THEMES[theme].longMax, mask);
+    const lc = Math.min(0.95, THEMES[theme].longChance * LONG_MULT);
+    const maze = genMazeMasked(tier.gridW, tier.gridH, rng, tier.dens, lc, THEMES[theme].longMax, mask);
     const ds = designSolvable(maze, tier.gridW, tier.gridH, { saMs: 500 });
     const base = { gridW: tier.gridW, gridH: tier.gridH, arrows: ds.arrows.map((a, i) => ({ id: 'b' + i, points: a.points })) };
     const baseFill = inShapeFill(base.arrows, mask);
@@ -179,7 +205,7 @@ function buildOne(date) {
   if (!fullySolvable(best.level)) return { ...meta, failed: true, reason: 'game solver: not fully solvable' };
   let source = 'v2';
   // Rectangle days have a v1-refined board already; keep whichever is better so v2 can only add.
-  if (shape === 'rect' && existsSync(join(REDO, date.slice(0, 7) + '.json'))) {
+  if (REDO && shape === 'rect' && existsSync(join(REDO, date.slice(0, 7) + '.json'))) {
     const redo = JSON.parse(readFileSync(join(REDO, date.slice(0, 7) + '.json'), 'utf8'))[date];
     if (redo) {
       const rf = inShapeFill(redo.arrows, mask);
@@ -239,6 +265,13 @@ for (const m of MONTHS) { const o = {}; for (const r of results) if (r.date.star
 const ok = results.filter(r => !r.failed), avg = f => ok.reduce((s, r) => s + f(r), 0) / Math.max(1, ok.length);
 console.log(`\nbuilt ${ok.length}/${results.length}   gate PASS ${ok.filter(r => r.pass).length}/${ok.length}   from v2 ${ok.filter(r => r.source === 'v2').length}, kept v1-refined ${ok.filter(r => r.source === 'v1-refined').length}`);
 console.log(`in-shape fill ${(avg(r => r.fill) * 100).toFixed(1)}%   arrows/day ${avg(r => r.arrows).toFixed(0)}`);
+{ // stroke profile — the thing being tuned. Benchmark: campaign 1000-1500 = 9.0% / 14.5% / 11.86
+  const segLens = (p) => { const o = []; for (let i = 0; i < p.length - 1; i++) o.push(Math.abs(p[i+1][0]-p[i][0]) + Math.abs(p[i+1][1]-p[i][1])); return o; };
+  let tot = 0, sw = 0, lg = 0, sum = 0;
+  for (const r of ok) for (const a of r.board.arrows) { const S = segLens(a.points), L = S.reduce((x,y)=>x+y,0);
+    tot++; sum += L; if (L <= 6 && S.length - 1 >= 2) sw++; if (L >= 20) lg++; }
+  console.log(`stroke: short+winding ${(sw/tot*100).toFixed(1)}%  long20+ ${(lg/tot*100).toFixed(1)}%  mean ${(sum/tot).toFixed(2)}   (target 9.0 / 14.5 / 11.86)`);
+}
 const byShape = {}; for (const r of ok) { (byShape[r.shape] ||= []).push(r); }
 for (const [s, rs] of Object.entries(byShape)) console.log(`  ${s.padEnd(8)} ${String(rs.length).padStart(3)} days  fill ${(rs.reduce((a, r) => a + r.fill, 0) / rs.length * 100).toFixed(1)}%  pass ${rs.filter(r => r.pass).length}/${rs.length}`);
 if (results.some(r => r.failed)) console.log('FAILED: ' + results.filter(r => r.failed).map(r => `${r.date} (${r.reason})`).join(', '));
