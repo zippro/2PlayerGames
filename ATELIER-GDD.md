@@ -349,6 +349,7 @@ Chapter complete pays **+500 coins, +3 gems, +1 exclusive item**.
 | 4 | Shop / Collections | 1–2 |
 | 5 | Daily Gift cycle | 2 |
 | 6 | Design Pass | 3 |
+| 7 | The Style Book (§8.9) | 4 |
 | 8 | Weekly League | 5 |
 | 10 | Live Events / Limited Series | 7 |
 | 12 | Bundles | 9 |
@@ -396,13 +397,20 @@ Slot counts run 3 → 10 required, 0 → 8 optional across the same span.
 |---|---|---|---|---|
 | **Coins** | soft | yes | yes | 2,500 |
 | **Gems** | hard | yes | yes | 15 |
+| **Paint Brushes** | taste | **never** | Style Book only | 0 |
 | XP / Level | counter | no | no | 0 |
 | Pass Keys | counter | no | pass steps only | 0 |
 | Consults | derived stock | ad / coins | help only | 0 |
 
-**Deliberately not shipped:** paintbrushes (the reference's third currency exists solely to gate
-its Stylebook — coins do that job), keys-as-entry-fee, lives, tickets, event tokens. Five
-currencies is how a relaxing game starts to feel like a spreadsheet.
+**Deliberately not shipped:** keys-as-entry-fee, lives, tickets, event tokens.
+
+**Paint Brushes were on that list until 7 Sep 2026**, with the argument that the reference's third
+currency "exists solely to gate its Stylebook — coins do that job", and that five currencies is how
+a relaxing game starts to feel like a spreadsheet. That argument was right about a currency coins
+could also produce and wrong about the one shipped in §8.9: brushes cannot be bought, converted or
+granted, so they are not a second wallet — they are a rank, and the shelf they open is the one
+place a payer and a free player stand in the same queue. See §8.9 for the invariants and the gate
+that holds them.
 
 **The starting bank is 2,500, not the reference's 26,000.** They must front-load a huge bank
 because every placement is a purchase. Ours only has to cover the first *want*.
@@ -556,6 +564,86 @@ target style has no cheap items is unwinnable for a free player.**
 
 **Deflation tripwire:** median balance below one average item price (390) for three consecutive
 days → A/B the board cap up.
+
+---
+
+### 8.9 Paint Brushes and the Style Book
+
+**One currency, one sink, and nothing money can do about either.**
+
+| | |
+|---|---|
+| Earned by | a perfect Eye (3) · a room's **first** five stars (2) · a finished Limited Series (5) |
+| Bought with | nothing. There is no product, no price, no exchange rate and no live-ops key |
+| Spent on | Style Book plates, and nothing else |
+| Whole book | 6 plates · 445 brushes · 18 finishes |
+| Runway | ~185 days for a steady player — six times the shop's 31 |
+
+The **Style Book** is 18 wall and floor finishes that are `forSale: false`. That field is the lock,
+not a label: `exchange.js` already refuses to let gems reach anything off sale at any balance
+(§8.1) and `economy.priceOf` returns `null` for it, so the shop cannot price one and the gem door
+cannot open one. Brushes are the only remaining door.
+
+**Why surfaces and not furniture.** A brush-only sofa would be a piece a free player is missing,
+and §8.7 would have to argue that it does not matter. A brush-only *finish* is a different
+sentence: the room already has a wall and a floor, every brief is still five-starrable from
+coin-priced pieces alone — `check-scoring-determinism` re-proves it with these items in the
+catalogue — and what the book sells is a better way to say the same thing. Each finish sits on an
+existing palette swatch (ΔE ≤ 5) and earns its place with a stronger, more specific style reading,
+not a colour nobody else has. A chip 22 ΔE off the palette is a strictly bad option wearing a nice
+name; that lesson is already in `gen-surface-items.mjs`.
+
+**`check-brushes.mjs` proves four things every build**, because this is exactly the promise that
+decays one reasonable commit at a time — a rewarded-ad card, a bundle that "also includes
+brushes", a conversion added after a complaint:
+
+1. every award names a declared source in `brushes.js`, and every declared source is actually used;
+2. no line anywhere puts a brush next to a price, product, bundle or offer;
+3. no exchange exists in either direction;
+4. Remote Config carries rates only — no key that could make brushes purchasable from the console.
+
+`check-runway.mjs` reports the book beside the shop and the sink, and **fails** if the book ever
+finishes before the shop does: the elite layer must not be the easy one.
+
+### 8.10 Portfolio, Inventory, followers and the Daily Top Designers board
+
+**Portfolio.** Every finished room, best first — it is the wall you show people, and a
+chronological feed puts your worst afternoon at the top. Three states, which are the reference's
+three translated to a game whose scorer decides instantly:
+
+| State | Means |
+|---|---|
+| **Rated** | finished and scored, kept to yourself |
+| **In voting** | shared to the Showcase, no hearts yet |
+| **Result ready** | shared, and people have hearted it |
+
+None of them is a spinner pretending to be a jury. A player who never opens the Showcase sees a
+wall of Rated rooms and is missing nothing.
+
+**Inventory.** Grouped by category with a total per group, because "how many rugs do I own" is the
+question the screen is open to answer. A **count** is printed only on things that actually deplete
+— consults and brushes. Printing ×1 on two hundred sofas would be a number that never changes:
+a piece is bought once and placed for ever (§8.1), which is the whole difference from the
+reference's rent-per-design model.
+
+**Followers, and why they do not reopen §12.** The moderation plan is a claim about *channels*: a
+design cannot carry a slur because nothing user-authored crosses the wire. A comment is a channel.
+A **follow is not** — it carries one bit, and the only name attached is the adjective+noun handle
+the server generated from the player's own anonymous uid. No field is added that a person can type
+into, so the guarantee is unchanged and still enforced the same way: every field is an id or a
+number.
+
+**Daily Top Designers.** Ranked by five-star rooms submitted today, tie-broken by hearts — the
+reference's rule (a 5.0, then how many votes it drew) translated to a scorer that explains itself.
+The ledger is written server-side on submit, one entry per brief per day, so re-submitting the same
+room is not a second five-star and the board is one ordered query however large the game gets.
+Tapping a designer opens their portfolio, filtered on the *viewer's* device to briefs the viewer
+has reached — their rooms from further ahead are spoilers, and only the viewer knows how far they
+have got.
+
+**On a quiet day the board is empty, and it says so.** A generated field of plausible designers
+would look better in a screenshot and would be a lie the first player to five-star three rooms and
+not appear would catch.
 
 ---
 
