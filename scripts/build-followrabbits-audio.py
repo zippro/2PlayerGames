@@ -34,7 +34,12 @@ OUT = os.path.join(HOME, 'arrowadmin/admin/followrabbits-data/audio.json')
 
 # key → (exact sample name, bitrate kbps, max seconds or None)
 PICKS = {
-    'grab':  ('Block Tutma ve bırakma_[cut_0sec]', 48, None),          # pit grab/release tap
+    # NB: the bank's own block-grab sample ('Block Tutma ve bırakma_[cut_0sec]')
+    # is deliberately NOT shipped — 85ms of silence then a bare spike (crest
+    # 25dB, 4ms of body), a click rather than an effect. 'tap' replaces it.
+    # the soft block-tap: 3ms to first sound, crest 17dB, real body. Trimmed off
+    # its 0.5s tail and dropped 8dB so it sits UNDER the rabbit-drop sound.
+    'tap':   ('Ui Click Bubble 02', 48, 0.24, -8.0),
     'pop':   ('RabbitDrop', 48, None),                                  # rabbit falls into the hole
     'clear': ('clear_03', 48, None),                                    # pit completed / drops away
     'crate': ('CrateBreak', 48, None),
@@ -67,7 +72,9 @@ for s in f.samples:
 
 out, total = {}, 0
 with tempfile.TemporaryDirectory() as td:
-    for key, (name, kbps, maxs) in PICKS.items():
+    for key, spec in PICKS.items():
+        name, kbps, maxs = spec[0], spec[1], spec[2]
+        pick_gain = spec[3] if len(spec) > 3 else None
         over = OVERRIDES.get(key)
         if over:
             src = os.path.join(os.path.dirname(OUT), over[0])
@@ -82,12 +89,17 @@ with tempfile.TemporaryDirectory() as td:
             src = os.path.join(td, key + '.ogg')
             with open(src, 'wb') as fh:
                 fh.write(f.rebuild_sample(s))
-            gain = None
+            gain = pick_gain
         m4a = os.path.join(td, key + '.m4a')
         cmd = ['ffmpeg', '-y', '-loglevel', 'error', '-i', src, '-ac', '1', '-ar', '32000',
                '-c:a', 'aac', '-b:a', f'{kbps}k']
-        if gain is not None: cmd += ['-af', f'volume={gain}dB']
-        if maxs: cmd += ['-t', str(maxs), '-af', f'afade=t=out:st={maxs-0.35}:d=0.35']
+        filters = []
+        if gain is not None: filters.append(f'volume={gain}dB')
+        if maxs:
+            fade = min(0.35, maxs * 0.5)            # a 0.35s fade on a 0.24s clip is nonsense
+            cmd += ['-t', str(maxs)]
+            filters.append(f'afade=t=out:st={round(maxs - fade, 3)}:d={round(fade, 3)}')
+        if filters: cmd += ['-af', ','.join(filters)]   # ONE -af — ffmpeg honours only the last
         cmd += [m4a]
         subprocess.run(cmd, check=True)
         b = open(m4a, 'rb').read()
