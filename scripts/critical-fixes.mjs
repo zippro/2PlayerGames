@@ -181,4 +181,19 @@ export const FIXES = [
     mustNotContain: 'const fresh = levels[idx % PACK_SIZE]',
     why: 'EVERY level the game shows must resolve through getLevel/peekLevel (the Level-Lab experiment layer). Applying raw pack data (e.g. in the onPack1Update OTA handler) swaps a dealt picture back to the default mid-play and can repeat a picture the player already saw.',
   },
+  {
+    // 2026-09-11 JigDrop: 1.0.47 shipped early_coach_max_per_level: 3, and lowering that default in
+    // the next build would have reached nobody who already had the app.
+    id: 'liveops-cache-stamp',
+    file: 'src/lib/liveops.js',
+    mustContain: 'STAMP_KEY',
+    mustNotContain: 'return r ? JSON.parse(r) : {}',
+    why: "The live-ops cache sits ABOVE DEFAULT_CONFIG in the spread and is NOT a list of operator changes: readRemoteConfig() records a value for EVERY key, and keys the RC template does not carry resolve through setDefaults to THAT BUILD'S defaults. So after an update the previous build's defaults outrank the new ones -- permanently on a device that never completes a fetch (offline, captive wifi, the 12s fetchTimeoutInSeconds). loadCache() must drop a blob whose stamp (an FNV hash of DEFAULT_CONFIG) is not this build's, and saveCache() must write the stamp. Guard: tests/liveops-cache-stamp.test.mjs in each game's prebuild.",
+  },
+  {
+    id: 'ios-spm-identity-collision',
+    file: 'scripts/patch-ios-spm.mjs',
+    mustContain: 'capacitor-firebase-app',
+    why: "Capacitor 8 is SPM-based, and SwiftPM derives a LOCAL package's identity from its folder's last path component -- so node_modules/@capacitor/app and node_modules/@capacitor-firebase/app both resolve to the identity 'app' and `xcodebuild` aborts before compiling anything: \"Conflicting identity for app\". `cap sync` regenerates ios/App/CapApp-SPM/Package.swift and re-introduces the clash every time, so the patch must run AFTER every sync, from the sync:ios script. Any game that adds @capacitor-firebase/app alongside @capacitor/app inherits this the first time someone tries an iOS build -- Atelier did, on its very first compile, and no gate upstream could see it because every one of them is about content or identity, not SwiftPM.",
+  },
 ];
