@@ -23,3 +23,4 @@ npm-debug.log*
 
 # local npm cache
 .npm-cache/
+scripts/.foilcut-entry.jsx

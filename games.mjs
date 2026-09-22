@@ -66,6 +66,18 @@ export const GAMES = [
     live: { android: false, ios: false },
   },
   {
+    key: 'foilcut',
+    name: 'Foil Cut',
+    dir: '2PlayerGames',                   // lives INSIDE the dev master as components/games/FoilCut.js; no standalone checkout yet
+    web: true,                             // web-first: the shipped artifact is a single html built by scripts/build-foilcut-artifact.mjs
+    bundle: { android: 'com.nar.foilcut', ios: 'com.nar.foilcut' },
+    firebaseProject: '',                   // NOT PROVISIONED -- live-ops reads admin/foilcut-data/liveops.json until a Blaze project exists
+    bqDataset: '',
+    adminSlug: 'foilcut',
+    rcPrefix: 'foilcut',
+    live: { android: false, ios: false },
+  },
+  {
     key: 'bussort',
     name: 'Bus Sort',
     dir: 'TempNar-BusSort',                // UNITY game — sparse checkout of github.com/Narcade/TempNar branch BusSort_Release_1.1.0; no web shell, admin-only tooling
