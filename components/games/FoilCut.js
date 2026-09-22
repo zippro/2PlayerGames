@@ -1792,7 +1792,7 @@ const LEVELS = [
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'tack', fx: 0.72, fy: 0.5, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.34, fy: 0.36, dir: [1, 1], spd: 0 }] },
-  { name: 'First Cut', art: 129, target: 76, can: '#00FFA3', fuse: true, prizes: true, guard: 47,
+  { name: 'Clean Break', art: 129, target: 76, can: '#00FFA3', fuse: true, prizes: true, guard: 47,
     walls: [[13, 21, 5, 6, 'window', null, 'roller', [3.6, 2.6]],
             [23, 35, 5, 6, 'window', null, 'roller', [2.4, 2.8]]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
@@ -3529,16 +3529,29 @@ const BRIEF_BY_ID = (() => {
    SHAPE is the decision that matters and it is the studio's own: one durable that removes the
    interruptions, one starter bundle that is only good value once, and a three-step consumable
    ladder where the middle rung is the one that should sell. */
+/* Prices come from the ops table, because a price change must not be a build. The table holds a
+   JSON map of SKU -> display string; a malformed or missing entry falls back to the number the
+   store listing was written with. */
+const PACK_FALLBACK = { starter: '$2.99', noads: '$4.99', cans1: '$1.99', cans2: '$4.99', cans3: '$9.99' };
+function packPrice(id) {
+  try {
+    const m = JSON.parse(cfg('iap_prices_json'));
+    const key = { starter: 'starter', noads: 'noads', cans1: 'cells1', cans2: 'cells2', cans3: 'cells3' }[id];
+    if (m && typeof m[key] === 'string' && m[key]) return m[key];
+  } catch { /* a bad JSON in the table must never blank the store */ }
+  return PACK_FALLBACK[id];
+}
+
 const PACKS = [
-  { id: 'starter', kind: 'bundle', title: 'Starter Kit', price: '$2.99', badge: 'ONE TIME',
+  { id: 'starter', kind: 'bundle', title: 'Starter Kit', price: packPrice('starter'), badge: 'ONE TIME',
     gives: '400 cans, no ads, and three shields', note: 'Everything below, once, at a third of it' },
-  { id: 'noads', kind: 'durable', title: 'Remove Ads', price: '$4.99', badge: null,
+  { id: 'noads', kind: 'durable', title: 'Remove Ads', price: packPrice('noads'), badge: null,
     gives: 'No banners, no interstitials, ever', note: 'Rewarded stays — it is yours to choose' },
-  { id: 'cans1', kind: 'cans', title: '300 Cells', price: '$1.99', badge: null,
+  { id: 'cans1', kind: 'cans', title: '300 Cells', price: packPrice('cans1'), badge: null,
     gives: '300 cans', note: 'Five shields' },
-  { id: 'cans2', kind: 'cans', title: '900 Cells', price: '$4.99', badge: 'BEST VALUE',
+  { id: 'cans2', kind: 'cans', title: '900 Cells', price: packPrice('cans2'), badge: 'BEST VALUE',
     gives: '900 cans', note: '+20% over the small pack' },
-  { id: 'cans3', kind: 'cans', title: '2,400 Cells', price: '$9.99', badge: null,
+  { id: 'cans3', kind: 'cans', title: '2,400 Cells', price: packPrice('cans3'), badge: null,
     gives: '2,400 cans', note: '+60% over the small pack' },
 ];
 
@@ -3752,9 +3765,9 @@ function dailyIndexFor(key, maxLevel) {
   const pool = Math.min(LEVELS.length, Math.max(10, (maxLevel | 0) + 1));
   return ((h >>> 0) % pool);
 }
-const DAILY_PAY = 30;
-const DAILY_STREAK_PAY = 5;
-const DAILY_STREAK_CAP = 7;
+const DAILY_PAY = () => cfg('cells_daily');
+const DAILY_STREAK_PAY = () => cfg('cells_streak_step');
+const DAILY_STREAK_CAP = () => cfg('cells_streak_cap');
 
 const BLANK_SAVE = () => ({ maxLevel: 0, level: 0, cans: 0, marks: {}, best: {}, opts: {}, seen: {}, noAds: false,
   daily: { last: '', streak: 0, n: 0 } });
@@ -4554,7 +4567,7 @@ const BRIEF_BY_ID_DROP = {};
 for (const k of Object.keys(DROP_AT)) BRIEF_BY_ID_DROP[DROP_AT[k]] = k;
 function dropBudget(idx) {
   const p = Math.min(1, idx / 499);
-  const want = 1.95 + (0.60 - 1.95) * Math.pow(p, 0.85);
+  const want = (1.95 + (0.60 - 1.95) * Math.pow(p, 0.85)) * cfg('drop_budget_scale');
   const whole = Math.floor(want);
   // deterministic dither: no RNG, so a board carries the same count every time it is opened
   const h = ((idx * 2654435761) >>> 0) % 1000;
@@ -5273,6 +5286,8 @@ export default function FoilCut() {
   const schemeRef = useRef('swipe');
   const rafRef = useRef(0);
   const lastRef = useRef(0);
+  // revives spent on THIS attempt: the cap is per attempt, so it resets when a board opens
+  const revivesRef = useRef(0);
   const levelRef = useRef(PLAYABLE ? Math.max(0, Math.min(LEVELS.length - 1, PLAYABLE.level | 0)) : 0);
   const pendingDimsRef = useRef(null);
 
@@ -5839,7 +5854,7 @@ export default function FoilCut() {
     if (use.shield || use.cover) {
       let spend = 0;
       if (use.shield) { s.shield = 1; spend += CANS.shieldCost; }
-      if (use.cover && s.guardMax > 0) { s.guard = s.guardMax * 1.5; spend += CANS.coverCost; }
+      if (use.cover && s.guardMax > 0) { s.guard = s.guardMax * cfg('cover_boost_mult'); spend += CANS.coverCost; }
       if (spend) {
         const left = Math.max(0, readSave().cans - spend);
         writeSave({ cans: left });
@@ -6656,7 +6671,7 @@ export default function FoilCut() {
       const done = writeSave({ dailyDone: true });
       s.streak = done.daily.streak;
       s.pay = LIVEOPS.economy
-        ? DAILY_PAY + Math.min(DAILY_STREAK_CAP, s.streak) * DAILY_STREAK_PAY
+        ? DAILY_PAY() + Math.min(DAILY_STREAK_CAP(), s.streak) * DAILY_STREAK_PAY()
         : 0;
       saved = writeSave({ cans: readSave().cans + s.pay });
       track('daily_done', { level: s.levelIdx + 1, streak: saved.daily.streak, pay: s.pay });
@@ -8346,6 +8361,7 @@ export default function FoilCut() {
 
   const goLevel = useCallback((idx, daily) => {
     sounds.tap();
+    revivesRef.current = 0;
     dailyRef.current = !!daily;
     setCans(readSave().cans);
     levelRef.current = Math.max(0, Math.min(LEVELS.length - 1, idx));
@@ -8381,7 +8397,9 @@ export default function FoilCut() {
   const revive = async () => {
     const st = sRef.current;
     if (!st || st.phase !== 'lose' || st.revived) return;
+    if (!cfg('rw_revive_enabled') || revivesRef.current >= cfg('rw_revive_per_attempt')) return;
     if (!(await playRewarded('revive'))) return;
+    revivesRef.current += 1;
     st.hearts = 1; st.heartPop = 0.6; st.revived = true;
     st.sparks.length = 0; st.shake = 0;
     st.invuln = INVULN * 4;                 // long enough to walk out of whatever killed you
@@ -8392,6 +8410,7 @@ export default function FoilCut() {
 
   const patchCover = async () => {
     const st = sRef.current;
+    if (!cfg('rw_patch_enabled')) return;
     if (!st || !st.guardMax || st.patchUsed || st.phase !== 'play') return;
     if (!(await playRewarded('cover'))) return;
     st.guard = st.guardMax; st.guardOut = false; st.guardWarned = false; st.patchUsed = true;
@@ -8402,6 +8421,7 @@ export default function FoilCut() {
   const doublePay = async () => {
     const st = sRef.current;
     if (!st || st.payDoubled || !st.pay) return;
+    if (!cfg('rw_double_enabled')) return;
     if (!(await playRewarded('double'))) return;
     st.payDoubled = true;
     addCans(st.pay);
@@ -8409,6 +8429,7 @@ export default function FoilCut() {
   };
 
   const topUp = async () => {
+    if (!cfg('rw_topup_enabled')) return;
     if (!(await playRewarded('cans'))) return;
     addCans(CANS.rewarded);
   };
@@ -8962,6 +8983,24 @@ export default function FoilCut() {
                         <path d="M9 5l7 7-7 7" strokeLinecap="round" strokeLinejoin="round" />
                       </svg>
                     </button>
+                    {/* Privacy, terms and a way to reach a human. A store listing is rejected
+                        without the first two, and a player who wants them looks exactly here. All
+                        three are live-ops values, because the URLs outlive any one build. */}
+                    {[['Privacy policy', cfg('privacy_url')], ['Terms', cfg('terms_url')],
+                      ['Contact support', 'mailto:' + cfg('support_email')]].map(([lab, href]) => (
+                      <a key={lab} href={href} target="_blank" rel="noreferrer"
+                        onClick={() => sounds.tap()}
+                        style={{
+                          display: 'flex', alignItems: 'center', gap: 12, height: 50, width: '100%',
+                          color: S.paper, fontFamily: FONT, textDecoration: 'none',
+                        }}>
+                        <span style={{ fontSize: 16, fontWeight: 600, flex: 1 }}>{lab}</span>
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none"
+                          stroke={S.p38} strokeWidth="2.4">
+                          <path d="M7 17L17 7M9 7h8v8" strokeLinecap="round" strokeLinejoin="round" />
+                        </svg>
+                      </a>
+                    ))}
                     <button onClick={() => { sounds.tap(); setSheet('rules'); }} style={{
                       display: 'flex', alignItems: 'center', gap: 12, height: 50, width: '100%',
                       background: 'transparent', border: 'none', cursor: 'pointer',
