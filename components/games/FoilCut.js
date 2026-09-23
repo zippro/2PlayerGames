@@ -24,7 +24,7 @@ import {
   sounds, vibrate, playSweep, playNoiseBurst, scaleNote,
 } from '@/lib/sounds';
 import { analytics } from '@/lib/analytics';
-import { cfg, refreshConfig } from '@/lib/foilcutLiveops';
+import { cfg, refreshConfig, DEFAULT_CONFIG } from '@/lib/foilcutLiveops';
 
 /* PLAYABLE-AD MODE. The admin's playable studio builds this same bundle with window.__PLAYABLE
    set: { level, store: { ios, android } }. The game then IS the ad -- one board, no consent, no
@@ -172,6 +172,8 @@ const solidAt = (grid, x, y) => {
    10-17%. The banner start is the one open upside (later was better on every metric in the
    one test that ran it), so it sits deliberately late here. */
 const AD_GATE = {
+  get interstitial() { return !PLAYABLE && cfg('ads_enabled') && cfg('ads_interstitial_enabled'); },
+  get banner() { return !PLAYABLE && cfg('ads_enabled') && cfg('ads_banner_enabled'); },
   get firstInterstitialAfterLevel() { return cfg('ads_interstitial_start_level'); },
   get bannerFromLevel() { return cfg('ads_banner_start_level'); },
   get minGapSeconds() { return cfg('ads_interstitial_min_seconds'); },
@@ -3321,13 +3323,31 @@ const LEVELS = [
    dashboard that lies. Params are kept small and non-identifying on purpose. */
 const EV_MAX = 300;
 const evLog = [];
+/* THE NATIVE BRIDGE. One object, installed by the Capacitor shell before the bundle runs, and
+   absent everywhere else. Every call below is optional: if the bridge is missing -- the web
+   build, the published artifact, a browser -- the game keeps the behaviour it already had, which
+   is why the standalone page still works with no ad network and no store behind it.
+
+   The shape is deliberately small. A bridge with one method per feature is a bridge that has to
+   be re-agreed every time a feature moves; these six are the only things the game genuinely
+   cannot do for itself. */
+const native = () => (typeof window !== 'undefined' ? window.FoilCutNative : null) || null;
+const nativeReady = () => { const n = native(); return !!(n && n.ready); };
+
 function track(name, params) {
   const e = { name, ...(params || {}), t: Date.now() };
   evLog.push(e);
   if (evLog.length > EV_MAX) evLog.shift();
   if (typeof window !== 'undefined') window.__FOILEV = evLog;
+/* The native shell fetches Remote Config against THIS table, not against whatever the console
+   happens to hold -- so a key added here but not yet added to the template falls back to the
+   shipped default instead of silently never arriving. */
+if (typeof window !== 'undefined') window.__FOILCUT_DEFAULTS = DEFAULT_CONFIG;
   // The host app already keeps a local event store with a backend TODO on it. Forward the
   // three it understands rather than inventing a second store beside it.
+  // The native shell forwards to Firebase Analytics, which is the only path that reaches
+  // BigQuery. It is wrapped with everything else below: telemetry must never break a game.
+  try { const n = native(); if (n && n.track) n.track(name, params || {}); } catch { /* never */ }
   try {
     if (name === 'screen_view') analytics.screenView('foil-cut:' + params.screen);
     else if (name === 'level_start') analytics.gameStart('foil-cut', '1p', params.level);
@@ -5316,7 +5336,7 @@ export default function FoilCut() {
   // being closed would turn "mercy after three tries" into "mercy for anyone patient".
   const failsRef = useRef({});
   const [opts, setOpts] = useState(() => ({ sound: true, haptics: true, ...readSave().opts }));
-  const [noAds] = useState(() => readSave().noAds);
+  const [noAds, setNoAdsNow] = useState(() => readSave().noAds);
   const [billing, setBilling] = useState(null);
   /* THE CONSENT GATE. A ship requirement wherever the EEA matrix applies, and the one piece of
      ad plumbing that can be built without a network: the choice is asked once, before anything
@@ -5334,26 +5354,99 @@ export default function FoilCut() {
   /* Nothing here can be bought: there is no billing SDK in this build, and a prototype that
      mimics a purchase flow is worse than one that admits it cannot take money. The tap is
      wired, the SKU is named, and the sheet says plainly what is missing. */
-  const buyPack = (pack) => {
+  const buyPack = async (pack) => {
     sounds.tap();
     track('iap_tap', { sku: pack.id, price: pack.price });
-    setBilling(pack);
+    const n = native();
+    if (!n || !n.buy) { setBilling(pack); return; }   // no store behind us: say so, grant nothing
+    let res = null;
+    try { res = await n.buy(pack.id); } catch { res = null; }
+    if (!res || !res.ok) { track('iap_fail', { sku: pack.id, reason: (res && res.reason) || 'cancelled' }); return; }
+    /* GRANT ONLY WHAT THE RECEIPT SAYS, and read ownership back from the store rather than
+       assuming the call that returned ok also settled. Worm Maze sold nothing for months
+       because Remove Ads read its ownership on the line after order() -- before the receipt
+       existed -- so every purchase looked like it had failed. */
+    const owned = (n.owned && n.owned()) || [];
+    if (pack.id === 'noads' || owned.includes('noads')) writeSave({ noAds: true });
+    if (pack.id === 'starter') { writeSave({ noAds: true }); addCans(400, 'iap_starter'); }
+    const cells = { cans1: 300, cans2: 900, cans3: 2400 }[pack.id];
+    if (cells) addCans(cells, 'iap_' + pack.id);
+    setNoAdsNow(readSave().noAds);
+    track('iap_ok', { sku: pack.id, price: pack.price });
+  };
+
+  /* Restore is not optional: both stores reject a build that sells a durable and gives the
+     player no way to get it back on a new device. */
+  const restorePurchases = async () => {
+    const n = native();
+    if (!n || !n.restore) return;
+    let owned = [];
+    try { owned = await n.restore(); } catch { owned = []; }
+    if (owned.includes('noads') || owned.includes('starter')) writeSave({ noAds: true });
+    setNoAdsNow(readSave().noAds);
+    track('iap_restore', { owned: owned.length });
   };
 
   /* ONE seam for every rewarded placement. There is no ad network wired into this build, so
      it stands in with a short, clearly-labelled placeholder — but the PLACEMENT is real: the
      moment it fires, what it costs, what it grants and the event it logs are all final, and
      swapping the stand-in for a real rewarded call is a one-function change. */
-  const playRewarded = useCallback((kind) => new Promise((resolve) => {
-    if (!LIVEOPS.rewarded) { resolve(false); return; }
+  const playRewarded = useCallback(async (kind) => {
+    if (!LIVEOPS.rewarded) return false;
     track('rewarded_start', { placement: kind });
+    const n = native();
+    if (n && n.rewarded) {
+      // A REAL ad can be declined, can fail to fill, and can be closed early. Only a completed
+      // view grants -- the sibling games learned this the expensive way: "maxReady" is not
+      // "an ad played", and granting on the call rather than on the completion callback pays
+      // out for ads nobody watched.
+      let ok = false;
+      try { ok = await n.rewarded(kind); } catch { ok = false; }
+      if (ok) track('rewarded_grant', { placement: kind });
+      else track('rewarded_fail', { placement: kind });
+      return ok;
+    }
+    // No network: the labelled stand-in, unchanged, so the web build still demonstrates the flow.
     setAdOverlay({ kind, t: Date.now() });
-    setTimeout(() => {
-      setAdOverlay(null);
-      track('rewarded_grant', { placement: kind });
-      resolve(true);
-    }, 1500);
-  }), []);
+    await new Promise((r) => setTimeout(r, 1500));
+    setAdOverlay(null);
+    track('rewarded_grant', { placement: kind });
+    return true;
+  }, []);
+
+  /* INTERSTITIAL, on the one moment the portfolio's evidence says to put it: leaving a finished
+     sector. Depth, spacing and the minimum gap are all live values, and all three were unread
+     until this call site existed. The gap is measured from the last interstitial, kept in a ref
+     because a counter that resets on every launch serves half the ads it thinks it does --
+     which is exactly the defect that cost JigArts its revenue. */
+  const lastAdRef = useRef(0);
+  const sinceAdRef = useRef(0);
+  const maybeInterstitial = useCallback(async (level) => {
+    const n = native();
+    if (!n || !n.interstitial) return false;
+    if (!AD_GATE.interstitial) return false;
+    if (readSave().noAds) return false;
+    if (level < AD_GATE.firstInterstitialAfterLevel) return false;
+    sinceAdRef.current += 1;
+    if (sinceAdRef.current < AD_GATE.everyN) return false;
+    const gap = (Date.now() - lastAdRef.current) / 1000;
+    if (lastAdRef.current && gap < AD_GATE.minGapSeconds) return false;
+    let shown = false;
+    try { shown = await n.interstitial(); } catch { shown = false; }
+    if (shown) { lastAdRef.current = Date.now(); sinceAdRef.current = 0; track('interstitial_shown', { level }); }
+    return shown;
+  }, []);
+
+  /* BANNER, gameplay only and never before the depth the evidence sets. A banner on a menu is
+     a banner nobody is looking at, and a banner under a board the player is steering a line
+     across is the one place it is worth the screen. */
+  const syncBanner = useCallback((onBoard, level) => {
+    const n = native();
+    if (!n || !n.banner) return;
+    const want = onBoard && AD_GATE.banner && !readSave().noAds
+      && level >= AD_GATE.bannerFromLevel;
+    try { n.banner(!!want); } catch { /* a banner that will not show must not break the board */ }
+  }, []);
 
   /* Base every change off the SAVE, never off the React copy. The win payout is settled by
      the sim inside the rAF loop and goes straight to storage, so the component's number is
@@ -5371,8 +5464,14 @@ export default function FoilCut() {
     split: false, spike: false, mark: 0, pay: 0, paid: false, swept: false, caught: 0,
       revived: false, patched: false, guardOut: false, brief: null, daily: false, streak: 0, maxLevel: readSave().maxLevel,
   }));
-  const toShell = useCallback((k) => {
+  const toShell = useCallback(async (k) => {
     sounds.tap();
+    // The board is over: take the banner down first, then the interstitial, then the menu. In
+    // that order, because an interstitial that opens over a live banner is the stacked-ad
+    // rejection every store writes up, and a banner left behind on a menu is an impression
+    // nobody looked at.
+    syncBanner(false, 0);
+    await maybeInterstitial(levelRef.current + 1);
     track('screen_view', { screen: k });
     // Everything the sim settled while the board was up — the gate, the wallet — is read back
     // here, because this and goLevel are the only two doors between the board and the shell.
@@ -8367,7 +8466,8 @@ export default function FoilCut() {
     levelRef.current = Math.max(0, Math.min(LEVELS.length - 1, idx));
     setScreen('game');
     startLevel(levelRef.current);
-  }, [startLevel]);
+    syncBanner(true, levelRef.current + 1);
+  }, [startLevel, syncBanner]);
 
   /* Reading a card is what marks it read — so a player who taps through on a bus can find it
      again in Settings, and a player who reads it never sees it twice. */
@@ -8981,6 +9081,20 @@ export default function FoilCut() {
                       <svg width="16" height="16" viewBox="0 0 24 24" fill="none"
                         stroke={S.p38} strokeWidth="2.4">
                         <path d="M9 5l7 7-7 7" strokeLinecap="round" strokeLinejoin="round" />
+                      </svg>
+                    </button>
+                    {/* RESTORE. Both stores reject a build that sells a durable and gives the
+                        player no way to get it back on a new device. It is a no-op with no store
+                        behind it, which is exactly what the web build is. */}
+                    <button onClick={restorePurchases} style={{
+                      display: 'flex', alignItems: 'center', gap: 12, height: 50, width: '100%',
+                      background: 'transparent', border: 'none', cursor: 'pointer',
+                      color: S.paper, fontFamily: FONT, padding: 0, textAlign: 'left',
+                    }}>
+                      <span style={{ fontSize: 16, fontWeight: 600, flex: 1 }}>Restore purchases</span>
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none"
+                        stroke={S.p38} strokeWidth="2.4">
+                        <path d="M3 12a9 9 0 1 0 3-6.7L3 8" strokeLinecap="round" strokeLinejoin="round" />
                       </svg>
                     </button>
                     {/* Privacy, terms and a way to reach a human. A store listing is rejected

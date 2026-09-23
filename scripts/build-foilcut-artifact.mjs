@@ -16,6 +16,9 @@ const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..')
 const OUT = process.argv[2] || path.join(os.tmpdir(), 'foil-cut.html');
 const playableArg = process.argv.find((a) => a.startsWith('--playable='));
 const PLAYABLE = playableArg ? parseInt(playableArg.split('=')[1], 10) : null;
+/* --native: the build that goes inside the Capacitor shell. The debug hook is a test seam and a
+   shipped app has no business carrying one, so this is the only build that leaves it out. */
+const NATIVE = process.argv.includes('--native');
 // --runtime: emit ONLY the bundle JS (no page, no murals). The admin's playable studio composes
 // the page itself, so it can swap the level, the one mural it needs and the network glue.
 const RUNTIME_ONLY = process.argv.includes('--runtime');
@@ -42,7 +45,8 @@ execFileSync(esb, [
   '--minify-syntax', '--minify-whitespace',
   '--charset=ascii', '--target=es2019', '--log-level=warning',
   `--alias:@=${ROOT}`, `--outfile=${bundle}`,
-  '--define:process.env.NODE_ENV="production"', '--define:process.env.FOIL_HOOK="1"',
+  '--define:process.env.NODE_ENV="production"',
+  `--define:process.env.FOIL_HOOK="${NATIVE ? '0' : '1'}"`,
 ], { stdio: 'inherit', cwd: ROOT });
 let js = fs.readFileSync(bundle, 'utf8');
 if (/[^\x00-\x7f]/.test(js)) throw new Error('bundle is not ASCII');

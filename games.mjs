@@ -68,8 +68,8 @@ export const GAMES = [
   {
     key: 'foilcut',
     name: 'Foil Cut',
-    dir: '2PlayerGames',                   // lives INSIDE the dev master as components/games/FoilCut.js; no standalone checkout yet
-    web: true,                             // web-first: the shipped artifact is a single html built by scripts/build-foilcut-artifact.mjs
+    dir: 'foilcut',                        // the NATIVE SHELL, ~/foilcut -- it builds the game out of the dev master rather than vendoring a copy
+    web: true,                             // also ships as a single html built by scripts/build-foilcut-artifact.mjs
     bundle: { android: 'com.nar.foilcut', ios: 'com.nar.foilcut' },
     firebaseProject: '',                   // NOT PROVISIONED -- live-ops reads admin/foilcut-data/liveops.json until a Blaze project exists
     bqDataset: '',
@@ -155,10 +155,9 @@ export const GAMES = [
     // that upload, not after. (ArrowCube shipped as com.nar.arrows3d while the scaffold had
     // guessed com.nar.arrowcube: zero attribution until someone noticed.)
     bundle: { android: 'com.nar.atelier', ios: 'com.nar.atelier' },
-    // Deliberately EMPTY until the Firebase console shows the real id. Firebase appends a
-    // suffix when a name is taken — record what it actually created, never the guess.
-    // Take Me Out pointed at a never-created 'takemeout-puzzle' for weeks because of this.
-    firebaseProject: '',
+    // The REAL id the console created. Firebase appended a suffix because 'atelier' was taken —
+    // which is exactly why this was left empty until the download existed rather than guessed.
+    firebaseProject: 'atelier-65995',   // project number 824165548581
     bqDataset: '',                           // auto-detected once the BigQuery export is linked
     adminSlug: 'atelier',
     rcPrefix: 'atelier',                     // IAP ids: atelier_remove_ads, atelier_coins_*
