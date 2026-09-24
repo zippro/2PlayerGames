@@ -25,6 +25,11 @@ import {
 } from '@/lib/sounds';
 import { analytics } from '@/lib/analytics';
 import { cfg, refreshConfig, DEFAULT_CONFIG } from '@/lib/foilcutLiveops';
+import {
+  STAGE_SIZE, stageOf, stageProgress, stageReward, MODES, MODE_IDS, modeRules, modeOpen,
+  ACHIEVEMENTS, achState, achPending, counters, SKINS, TIERS, TIER_COLOR, skinById, pendingClaims,
+  MODE_OPENS_AT,
+} from '@/lib/foilcutMeta';
 
 /* PLAYABLE-AD MODE. The admin's playable studio builds this same bundle with window.__PLAYABLE
    set: { level, store: { ios, android } }. The game then IS the ad -- one board, no consent, no
@@ -64,8 +69,18 @@ const INTERIOR_MAX = (GW - BORDER * 2) * (GH - BORDER * 2);
 
 /* Pace. A full-height cut is 56 / 24 = 2.33s; a perimeter lap is ~5s at SPEED_SAFE.
    The two move together — the ratio is what makes running home feel like relief. */
-const SPEED_CUT = 24;
-const SPEED_SAFE = 38;
+/* PACE. Measured before this changed: two cuts finished a board in chapters one to four --
+   4.7 seconds of cutting for a whole sector -- and 41% of the campaign fell to two cuts. A
+   mobile puzzle level that is over in five seconds is not a level, and it is also the reason
+   nothing with a wind-up ever got to act: the dog needs the line to reach a length, then barks
+   for 0.35s, then hunts. On a five-second board it is scenery.
+
+   Both numbers move together and the RATIO is preserved (1.58), because the ratio is what makes
+   running home feel like relief rather than like a second chore. A full-height cut goes from
+   2.3s to 3.5s, and a board from ~5s to ~14s of cutting -- which is the point at which the
+   fuse, the dog and the searchlight all have room to matter. */
+const SPEED_CUT = 16;
+const SPEED_SAFE = 25;
 const REWIND_TIME = 0.45;   // seconds, constant regardless of how long the cut was
 const INVULN = 0.6;         // seconds of grace after a rewind hands control back
 
@@ -101,12 +116,17 @@ const FUSE_RATE = 12;      // cells/s it eats from the ANCHOR end toward your ha
    THE POINT OF CONTACT which then runs down the line toward your hand — seal the area before
    it arrives and you pay nothing. A punishment became a play: every contact is now "seal now,
    turn for the nearest edge, or outrun it".
-   The rate has to EXCEED the writer's 24 c/s or the spark can never catch anyone who keeps
-   drawing forward, and it collapses into a second fuse. At 30 it closes the gap at a net
-   6 c/s, so the time you have is the depth you were at when it lit: caught 5 cells from your
-   hand gives you 0.8s, caught back at the anchor gives you 5s. The punishment scales with how
-   greedy the line was, which is exactly where the decision belongs. */
-const SPARK_RATE = 30;
+   The rate has to EXCEED the writer's cut speed or the spark can never catch anyone who keeps
+   drawing forward, and it collapses into a second fuse. What matters is the NET closing rate,
+   not the absolute number: at 24 c/s of cutting a 30 c/s spark closed at 6, so the time you had
+   was the depth you were at when it lit -- caught 5 cells from your hand gave you 0.8s, caught
+   back at the anchor gave you 5s. The punishment scaled with how greedy the line was, which is
+   exactly where the decision belongs.
+   When the cut slowed to 16 this number had to come with it. Left at 30 the net would have gone
+   from 6 to 14, which is not a harder game, it is a different one: every spark would reach the
+   hand before the player could finish the thought. At 20 the net is 4 and the relationship the
+   paragraph above describes is intact. */
+const SPARK_RATE = 20;
 const SPARK_COOLDOWN = 1.4;   // s before the same enemy can light another
 
 /* Pickups are a parallel array, never a fifth cell state: `grid` is tested against
@@ -3790,7 +3810,10 @@ const DAILY_STREAK_PAY = () => cfg('cells_streak_step');
 const DAILY_STREAK_CAP = () => cfg('cells_streak_cap');
 
 const BLANK_SAVE = () => ({ maxLevel: 0, level: 0, cans: 0, marks: {}, best: {}, opts: {}, seen: {}, noAds: false,
-  daily: { last: '', streak: 0, n: 0 } });
+  daily: { last: '', streak: 0, n: 0 },
+  // the structure around the game: claimed stage chests, claimed achievements, per-mode depth,
+  // lifetime counters no single board can hold, and what the writer is wearing
+  stages: {}, achs: {}, modes: {}, flags: {}, skins: { default: 1 }, skin: 'default' });
 
 /* v2 carries marks, best coverage and the wallet. v1 carried two numbers, and a player who
    has been here since then must never be sent back to the start — so a missing v2 reads v1
@@ -3816,6 +3839,12 @@ function readSave() {
       daily: (o.daily && typeof o.daily === 'object')
         ? { last: o.daily.last || '', streak: o.daily.streak | 0, n: o.daily.n | 0 }
         : { last: '', streak: 0, n: 0 },
+      stages: (o.stages && typeof o.stages === 'object') ? o.stages : {},
+      achs: (o.achs && typeof o.achs === 'object') ? o.achs : {},
+      modes: (o.modes && typeof o.modes === 'object') ? o.modes : {},
+      flags: (o.flags && typeof o.flags === 'object') ? o.flags : {},
+      skins: (o.skins && typeof o.skins === 'object') ? { ...o.skins, default: 1 } : { default: 1 },
+      skin: typeof o.skin === 'string' ? o.skin : 'default',
     };
   } catch { return BLANK_SAVE(); }
 }
@@ -3838,7 +3867,30 @@ function writeSave(patch) {
     seen: { ...prev.seen },
     noAds: prev.noAds || !!patch.noAds,
     daily: { ...prev.daily },
+    // Claims and counters are progress: they only ever move forward, exactly like marks.
+    stages: { ...prev.stages },
+    achs: { ...prev.achs },
+    modes: { ...prev.modes },
+    flags: { ...prev.flags },
+    skins: { ...prev.skins, default: 1 },
+    skin: patch.skin || prev.skin || 'default',
   };
+  if (patch.claimStage != null) next.stages[String(patch.claimStage)] = 1;
+  if (patch.claimAch) next.achs[patch.claimAch] = 1;
+  if (patch.ownSkin) next.skins[patch.ownSkin] = 1;
+  /* Lifetime counters. A board can be replayed, so these are incremented by the caller ONLY on
+     a first-time event -- the caller knows whether this warden had already been brought down;
+     this function only guarantees the number never falls. */
+  if (patch.bumpFlags) {
+    for (const [k, v] of Object.entries(patch.bumpFlags)) {
+      next.flags[k] = Math.max(next.flags[k] | 0, (prev.flags[k] | 0) + (v | 0));
+    }
+  }
+  if (patch.modeAt) {
+    const m = patch.modeAt;
+    const cur = next.modes[m.mode] || { maxLevel: 0 };
+    next.modes[m.mode] = { maxLevel: Math.max(cur.maxLevel | 0, m.level | 0) };
+  }
   if (patch.seenBrief) next.seen[patch.seenBrief] = 1;
   if (patch.dailyDone) {
     const key = todayKey();
@@ -4870,10 +4922,16 @@ function buildLevel(levelIdx) {
      nearest: a warden owns the centre of its arena, so the weapon that kills it has to be earned
      out at the edge, on a cut long enough for the warden to punish. */
   if (L.bossTier) {
+    /* THE LIT BLOCK GOES WHERE THE WARDEN IS, not where it is safe.
+       The first version put it on the fixture FURTHEST from the middle, reasoning that the
+       weapon should be earned out at the edge. That is backwards: furthest from the middle is
+       nearest the RAIL, and a block against the rail is the cheapest thing on the board to
+       fence. Measured -- boards 150, 250 and 300 all ended in a single 2.3-second cut.
+       The warden owns the centre, so the centre is where a block is dangerous to reach. */
     const armed = fixtures.filter((f) => f.prize);
     if (armed.length) {
-      armed.sort((a, b) => (Math.abs(b.x + b.w / 2 - GW / 2) + Math.abs(b.y + b.h / 2 - GH / 2))
-                         - (Math.abs(a.x + a.w / 2 - GW / 2) + Math.abs(a.y + a.h / 2 - GH / 2)));
+      armed.sort((a, b) => (Math.abs(a.x + a.w / 2 - GW / 2) + Math.abs(a.y + a.h / 2 - GH / 2))
+                         - (Math.abs(b.x + b.w / 2 - GW / 2) + Math.abs(b.y + b.h / 2 - GH / 2)));
       armed[0].drop = 'spike';
       armed[0].spike = true;
     }
@@ -5325,6 +5383,8 @@ export default function FoilCut() {
   // Opening a forty-stop route at the top and asking the player to find themselves is the one
   // thing a map can do worse than a grid.
   const dailyRef = useRef(false);
+  const modeRef = useRef('classic');   // which of the three ways this board is being played
+  const modeEntryRef = useRef(false);  // set for exactly one goLevel call, by startMode
   const hereRef = useRef(null);
   useEffect(() => {
     if (screen !== 'map' || !hereRef.current) return;
@@ -5337,6 +5397,9 @@ export default function FoilCut() {
   const failsRef = useRef({});
   const [opts, setOpts] = useState(() => ({ sound: true, haptics: true, ...readSave().opts }));
   const [noAds, setNoAdsNow] = useState(() => readSave().noAds);
+  // Claims mutate the save from outside React; this is the one number that tells the shell
+  // to read it again. Cheaper and far less error-prone than mirroring the whole save in state.
+  const [bump, setBump] = useState(0);
   const [billing, setBilling] = useState(null);
   /* THE CONSENT GATE. A ship requirement wherever the EEA matrix applies, and the one piece of
      ad plumbing that can be built without a network: the choice is asked once, before anything
@@ -5377,6 +5440,55 @@ export default function FoilCut() {
 
   /* Restore is not optional: both stores reject a build that sells a durable and gives the
      player no way to get it back on a new device. */
+  /* CLAIMS. Every one of them pays from the SAVE, never from the React copy of the wallet --
+     the same rule the win payout learned the hard way. */
+  /* Entering a mode is entering a BOARD, not a menu. The depth it opens at is that mode's own
+     -- Classic's frontier is irrelevant to it -- and modeRef is what startLevel reads, so it has
+     to be set before goLevel and cleared by every path that returns to Classic. */
+  const startMode = (id) => {
+    const sv = readSave();
+    if (!modeOpen(id, sv)) return;
+    const depth = ((sv.modes || {})[id] || {}).maxLevel | 0;
+    modeRef.current = id;
+    modeEntryRef.current = true;
+    track('mode_start', { mode: id, level: depth + 1 });
+    goLevel(Math.min(depth, LEVELS.length - 1), false);
+  };
+
+  const claimStage = () => {
+    const st = stageProgress(readSave());
+    if (st.pendingStage < 0) return;
+    sounds.tap(); vibrate(18);
+    const paid = writeSave({ claimStage: st.pendingStage, cans: readSave().cans + st.pendingReward });
+    setCans(paid.cans);
+    setBump((b) => b + 1);
+    track('stage_claim', { stage: st.pendingStage + 1, pay: st.pendingReward });
+  };
+  const claimAch = (a) => {
+    if (!a.done || a.claimed) return;
+    sounds.tap(); vibrate(18);
+    const paid = writeSave({ claimAch: a.id, cans: readSave().cans + a.reward });
+    setCans(paid.cans);
+    setBump((b) => b + 1);
+    track('ach_claim', { id: a.id, pay: a.reward });
+  };
+  const buySkin = (sk) => {
+    const sv = readSave();
+    if (sv.skins[sk.id]) { wearSkin(sk); return; }
+    if ((sv.cans | 0) < sk.price) { setSheet('shop'); return; }
+    sounds.tap(); vibrate(18);
+    const paid = writeSave({ ownSkin: sk.id, skin: sk.id, cans: sv.cans - sk.price });
+    setCans(paid.cans);
+    setBump((b) => b + 1);
+    track('skin_buy', { id: sk.id, price: sk.price });
+  };
+  const wearSkin = (sk) => {
+    sounds.tap();
+    writeSave({ skin: sk.id });
+    setBump((b) => b + 1);
+    track('skin_wear', { id: sk.id });
+  };
+
   const restorePurchases = async () => {
     const n = native();
     if (!n || !n.restore) return;
@@ -5531,6 +5643,25 @@ export default function FoilCut() {
 
   /* -------------------------------------------------------------- graphics -- */
 
+  /* A MODE RESHAPES THE BOARD, IT DOES NOT REPLACE IT. Every one of the five hundred sectors
+     serves all three modes -- the geometry, the fixtures, the bodies and the picture are the same
+     -- and only the WIN CONDITION moves. That is the whole reason a mode is cheap: it costs no
+     level design at all, and it cannot drift from the campaign because it IS the campaign. */
+  const applyMode = useCallback((s, mode) => {
+    /* THE SKIN, applied where the board is built rather than where it is drawn: the trail, the
+       head, the sealed edge and the win sweep all read s.can, so one assignment dresses every
+       one of them. A cosmetic the player cannot see on the board is not a cosmetic. */
+    const sk = skinById(readSave().skin);
+    if (sk.id !== 'default') { s.can = sk.head; s.trailCan = sk.trail; s.skinStyle = sk.style; }
+    const r = modeRules(mode, s.levelIdx);
+    if (r.targetScale) s.L = { ...s.L, target: Math.round(s.L.target * r.targetScale) };
+    if (r.guard != null) { s.guardMax = r.guard; s.guard = r.guard; }
+    if (r.noPatch) s.patchUsed = true;          // the cover IS the clock in Rush; nothing refills it
+    if (r.seals != null) { s.sealsLeft = r.seals; s.sealsMax = r.seals; }
+    s.mode = mode;
+    return s;
+  }, []);
+
   const startLevel = useCallback((idx) => {
     if (!dims) return;
     if (pendingDimsRef.current) {
@@ -5561,7 +5692,7 @@ export default function FoilCut() {
       return [c, cx];
     };
 
-    const s = buildLevel(idx);
+    const s = applyMode(buildLevel(idx), modeRef.current || 'classic');
     sRef.current = s;
 
     const [art, actx] = surface();
@@ -6422,6 +6553,22 @@ export default function FoilCut() {
     }
     s.dir = { x: 0, y: 0 };
     closeLoop(s);
+    if (s.sealsMax) {
+      // LIMITED CUTS. Every seal spends one, and the last one had better have been worth it.
+      s.sealsLeft -= 1;
+      if (s.pct < s.L.target && s.sealsLeft <= 0) {
+        /* Out of seals, short of target. Not a death -- nothing touched the writer -- so it
+           ends the attempt the way running out of anything should: the board stops, the panel
+           says why, and the same retry and skip offers apply. */
+        s.phase = 'lose'; s.shake = 0.6; s.outOfSeals = true; cue.lose(); vibrate(26);
+        track('level_end', {
+          level: s.levelIdx + 1, result: 'lose', pct: Math.round(s.pct), mark: 0,
+          hearts: s.hearts, revived: !!s.revived, daily: !!s.isDaily, seals: true,
+          secs: s.t0 ? (performance.now() - s.t0) / 1000 : 0,
+        });
+        return;
+      }
+    }
     if (s.pct >= s.L.target) startWin(s);
   };
 
@@ -6774,11 +6921,29 @@ export default function FoilCut() {
         : 0;
       saved = writeSave({ cans: readSave().cans + s.pay });
       track('daily_done', { level: s.levelIdx + 1, streak: saved.daily.streak, pay: s.pay });
+    } else if (s.mode && s.mode !== 'classic') {
+      /* Another way through the same sector. It pays, and it moves that mode's own depth -- but
+         it does NOT move the campaign, award a mark, or unlock the next Classic board. A mode
+         that advanced the campaign would let a player skip the teaching order entirely. */
+      saved = writeSave({
+        cans: readSave().cans + s.pay,
+        modeAt: { mode: s.mode, level: s.levelIdx + 1 },
+      });
     } else {
+      /* LIFETIME COUNTERS. Incremented only the FIRST time this sector produced the thing --
+         a replayed board must not pay its achievement twice, and the save's own marks are the
+         record of whether this board has been cleared before. */
+      const firstClear = !(readSave().marks || {})[String(s.levelIdx)];
+      const bump = {};
+      if (firstClear && s.enemies.every((e) => !e.boss) && s.L.bossTier) bump.wardens = 1;
+      if (firstClear && s.spikeWin) bump.spikes = 1;
+      if (firstClear && s.splitWin) bump.splits = 1;
+      if (firstClear && s.swept) bump.sweeps = 1;
       saved = writeSave({
         level: Math.min(LEVELS.length - 1, s.levelIdx + 1),
         cans: readSave().cans + s.pay,
         markAt: { idx: s.levelIdx, mark: s.mark, pct: s.pct },
+        ...(Object.keys(bump).length ? { bumpFlags: bump } : {}),
       });
     }
     s.cans = saved.cans;
@@ -6991,6 +7156,22 @@ export default function FoilCut() {
     // back on claimed ground — the cut seals
     s.dir = { x: 0, y: 0 };
     closeLoop(s);
+    if (s.sealsMax) {
+      // LIMITED CUTS. Every seal spends one, and the last one had better have been worth it.
+      s.sealsLeft -= 1;
+      if (s.pct < s.L.target && s.sealsLeft <= 0) {
+        /* Out of seals, short of target. Not a death -- nothing touched the writer -- so it
+           ends the attempt the way running out of anything should: the board stops, the panel
+           says why, and the same retry and skip offers apply. */
+        s.phase = 'lose'; s.shake = 0.6; s.outOfSeals = true; cue.lose(); vibrate(26);
+        track('level_end', {
+          level: s.levelIdx + 1, result: 'lose', pct: Math.round(s.pct), mark: 0,
+          hearts: s.hearts, revived: !!s.revived, daily: !!s.isDaily, seals: true,
+          secs: s.t0 ? (performance.now() - s.t0) / 1000 : 0,
+        });
+        return;
+      }
+    }
     if (s.pct >= s.L.target) startWin(s);
   };
 
@@ -8236,12 +8417,14 @@ export default function FoilCut() {
         guardOut: !!s.guardOut && s.guardMax > 0,
         brief: s.brief ? s.brief[0].id : null,
         daily: !!s.isDaily, streak: s.streak | 0,
+        sealsMax: s.sealsMax | 0, sealsLeft: s.sealsLeft | 0, mode: s.mode || 'classic',
       };
       if (h.phase === next.phase && h.hearts === next.hearts && h.level === next.level
         && h.reveal === next.reveal && h.split === next.split && h.mark === next.mark
         && h.pay === next.pay && h.paid === next.paid && h.guardOut === next.guardOut
         && h.patched === next.patched && h.revived === next.revived && h.brief === next.brief
         && h.daily === next.daily && h.streak === next.streak
+        && h.sealsLeft === next.sealsLeft && h.sealsMax === next.sealsMax
         && Math.abs(h.pct - next.pct) < 0.2) return h;
       return next;
     });
@@ -8461,6 +8644,11 @@ export default function FoilCut() {
   const goLevel = useCallback((idx, daily) => {
     sounds.tap();
     revivesRef.current = 0;
+    // The campaign CTA, the map and the daily all mean Classic. Only startMode sets a mode, and
+    // it sets it immediately before calling this -- so anything that reaches goLevel another way
+    // is Classic by definition, and a mode can never leak into the campaign.
+    if (!modeEntryRef.current) modeRef.current = 'classic';
+    modeEntryRef.current = false;
     dailyRef.current = !!daily;
     setCans(readSave().cans);
     levelRef.current = Math.max(0, Math.min(LEVELS.length - 1, idx));
@@ -8625,6 +8813,16 @@ export default function FoilCut() {
               border: `1px solid ${S.p22}`, background: 'transparent', color: S.p55,
               fontFamily: FONT, ...S.label, fontSize: 9.5,
             }}>NO ADS</button>
+          )}
+          {LIVEOPS.economy && pendingClaims(save) > 0 && (
+            /* One number for everything collectable right now. Derived, never stored -- a badge
+               that is sometimes wrong is worse than no badge. */
+            <button onClick={() => { sounds.tap(); setSheet(stageProgress(save).pendingStage >= 0 ? 'settings' : 'achs'); }}
+              style={{
+                height: 32, minWidth: 32, padding: '0 10px', borderRadius: 16, cursor: 'pointer',
+                border: 'none', background: NEON.amber, color: S.ink, fontFamily: FONT,
+                ...S.label, fontSize: 11, letterSpacing: '0.04em',
+              }}>{pendingClaims(save)}</button>
           )}
           <span style={{ ...S.label, color: S.p38, fontVariantNumeric: 'tabular-nums' }}>
             {totalMarks} / {LEVELS.length * 3}
@@ -8791,6 +8989,85 @@ export default function FoilCut() {
                   }}
                 >{markOf(nextIdx) > 0 ? 'RUN IT AGAIN' : (maxLevel === 0 ? 'FIRST CUT' : 'CONTINUE')}</button>
               </div>
+
+              {/* THE NEAR GOAL. Five hundred boards is a horizon, not a target -- nobody plays
+                  towards board five hundred. Five boards is a target: it is visible from where
+                  the player is standing, and there is a chest on the end of it. The bar always
+                  shows the stage the player is INSIDE, and the claim row appears above it the
+                  moment one is owed. */}
+              {LIVEOPS.economy && (() => {
+                const st = stageProgress(save);
+                return (
+                  <div style={{ padding: '18px 16px 0' }}>
+                    {st.pendingStage >= 0 && (
+                      <button onClick={claimStage} style={{
+                        width: '100%', height: 46, marginBottom: 10, borderRadius: 12, cursor: 'pointer',
+                        border: `1px solid ${NEON.amber}`, background: 'rgba(255,197,61,0.10)',
+                        color: NEON.amber, fontFamily: FONT, display: 'flex', alignItems: 'center',
+                        gap: 10, padding: '0 14px',
+                      }}>
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                          <rect x="3" y="8" width="18" height="12" rx="2" />
+                          <path d="M3 12h18M12 8v12M8 8a2.5 2.5 0 1 1 4-2 2.5 2.5 0 1 1 4 2" strokeLinecap="round" />
+                        </svg>
+                        <span style={{ ...S.label, fontSize: 11, flex: 1, textAlign: 'left' }}>
+                          Stage {st.pendingStage + 1} complete
+                        </span>
+                        <span style={{ fontSize: 15, fontWeight: 800 }}>+{st.pendingReward}</span>
+                      </button>
+                    )}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+                      <span style={{ ...S.label, fontSize: 9.5, color: S.p38, whiteSpace: 'nowrap' }}>
+                        STAGE {st.stage + 1}
+                      </span>
+                      <div style={{ flex: 1, display: 'flex', gap: 5 }}>
+                        {Array.from({ length: st.size }, (_, k) => (
+                          <span key={k} style={{
+                            flex: 1, height: 5, borderRadius: 3,
+                            background: k < st.done ? NL.can : S.p10,
+                            boxShadow: k < st.done ? `0 0 8px -2px ${NL.can}` : 'none',
+                          }} />
+                        ))}
+                      </div>
+                      <span style={{
+                        ...S.label, fontSize: 9.5, color: NEON.amber, whiteSpace: 'nowrap',
+                        display: 'flex', alignItems: 'center', gap: 4,
+                      }}>
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4">
+                          <rect x="3" y="8" width="18" height="12" rx="2" /><path d="M12 8v12" />
+                        </svg>
+                        {st.reward}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* THE OTHER TWO WAYS. Same five hundred sectors, a different thing to optimise.
+                  Locked until Classic has taught enough for them to be a mode rather than a wall. */}
+              {LIVEOPS.economy && (
+                <div style={{ padding: '16px 16px 0', display: 'flex', gap: 8 }}>
+                  {MODES.slice(1).map((m) => {
+                    const open = modeOpen(m.id, save);
+                    const depth = ((save.modes || {})[m.id] || {}).maxLevel | 0;
+                    return (
+                      <button key={m.id} disabled={!open}
+                        onClick={() => startMode(m.id)}
+                        style={{
+                          flex: 1, height: 58, borderRadius: 12, cursor: open ? 'pointer' : 'default',
+                          border: `1px solid ${open ? S.p22 : S.p10}`, background: S.ink2,
+                          color: open ? S.paper : S.p38, fontFamily: FONT, padding: '0 12px',
+                          textAlign: 'left', opacity: open ? 1 : 0.55,
+                        }}>
+                        <div style={{ ...S.label, fontSize: 9.5, color: open ? NL.can : S.p38 }}>{m.name}</div>
+                        <div style={{ fontSize: 12, color: S.p45, marginTop: 3 }}>
+                          {open ? (depth ? 'Sector ' + depth : 'Not started') : 'Sector ' + MODE_OPENS_AT[m.id] + ' to open'}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
               {/* ---- the chapter you are inside, as a strip you can reach without leaving ---- */}
               {headFor(CH, chIdx)}
@@ -9083,6 +9360,23 @@ export default function FoilCut() {
                         <path d="M9 5l7 7-7 7" strokeLinecap="round" strokeLinejoin="round" />
                       </svg>
                     </button>
+                    {[['Record', 'achs', achPending(save) ? achPending(save) + ' READY' : null],
+                      ['The writer', 'skins', null]].map(([lab, key, badge]) => (
+                      <button key={key} onClick={() => { sounds.tap(); setSheet(key); }} style={{
+                        display: 'flex', alignItems: 'center', gap: 12, height: 50, width: '100%',
+                        background: 'transparent', border: 'none', cursor: 'pointer',
+                        color: S.paper, fontFamily: FONT, padding: 0, textAlign: 'left',
+                      }}>
+                        <span style={{ fontSize: 16, fontWeight: 600, flex: 1 }}>{lab}</span>
+                        {badge && (
+                          <span style={{ ...S.label, fontSize: 10, color: NEON.amber }}>{badge}</span>
+                        )}
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none"
+                          stroke={S.p38} strokeWidth="2.4">
+                          <path d="M9 5l7 7-7 7" strokeLinecap="round" strokeLinejoin="round" />
+                        </svg>
+                      </button>
+                    ))}
                     {/* RESTORE. Both stores reject a build that sells a durable and gives the
                         player no way to get it back on a new device. It is a no-op with no store
                         behind it, which is exactly what the web build is. */}
@@ -9161,6 +9455,127 @@ export default function FoilCut() {
                   </div>
                 </>
               )}
+
+              {sheet === 'achs' && (() => {
+                const list = achState(save);
+                const groups = [...new Set(list.map((a) => a.group))];
+                return (
+                  <>
+                    <div style={{ fontSize: 22, fontWeight: 800, letterSpacing: '-0.015em' }}>Record</div>
+                    <div style={{ fontSize: 14, color: S.p45, marginTop: 4 }}>
+                      {list.filter((a) => a.done).length} of {list.length} done.
+                      {' '}Everything here is counted from your own save, so nothing can drift.
+                    </div>
+                    {groups.map((g) => (
+                      <div key={g} style={{ marginTop: 22 }}>
+                        <div style={{ ...S.label, fontSize: 9.5, color: S.p38, marginBottom: 8 }}>{g}</div>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                          {list.filter((a) => a.group === g).map((a) => {
+                            const pc = Math.min(1, a.have / a.need);
+                            const ready = a.done && !a.claimed;
+                            return (
+                              <div key={a.id} style={{
+                                background: S.ink2, border: `1px solid ${ready ? NEON.amber : S.p10}`,
+                                borderRadius: 10, padding: '11px 13px',
+                              }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                                  <span style={{
+                                    fontSize: 14, fontWeight: 600, flex: 1,
+                                    color: a.claimed ? S.p45 : S.paper,
+                                    textDecoration: a.claimed ? 'line-through' : 'none',
+                                  }}>{a.title}</span>
+                                  {ready ? (
+                                    <button onClick={() => claimAch(a)} style={{
+                                      height: 30, padding: '0 14px', borderRadius: 15, cursor: 'pointer',
+                                      border: 'none', background: NEON.amber, color: S.ink,
+                                      fontFamily: FONT, ...S.label, fontSize: 10,
+                                    }}>+{a.reward}</button>
+                                  ) : (
+                                    <span style={{
+                                      ...S.label, fontSize: 10,
+                                      color: a.claimed ? S.p38 : S.p45,
+                                      fontVariantNumeric: 'tabular-nums',
+                                    }}>{a.claimed ? 'CLAIMED' : a.have + ' / ' + a.need}</span>
+                                  )}
+                                </div>
+                                {!a.claimed && (
+                                  <div style={{ height: 4, borderRadius: 2, background: S.p10, marginTop: 9 }}>
+                                    <div style={{
+                                      width: (pc * 100).toFixed(1) + '%', height: '100%', borderRadius: 2,
+                                      background: ready ? NEON.amber : NEON.cyan,
+                                    }} />
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </>
+                );
+              })()}
+
+              {sheet === 'skins' && (() => {
+                const worn = save.skin || 'default';
+                return (
+                  <>
+                    <div style={{ fontSize: 22, fontWeight: 800, letterSpacing: '-0.015em' }}>The writer</div>
+                    <div style={{ fontSize: 14, color: S.p45, marginTop: 4 }}>
+                      Something to spend cells on that is not a consumable. Once the boosts stop
+                      mattering, this is what the currency is still for.
+                    </div>
+                    {TIERS.map((t) => (
+                      <div key={t} style={{ marginTop: 22 }}>
+                        <div style={{ ...S.label, fontSize: 9.5, color: TIER_COLOR[t], marginBottom: 8 }}>{t}</div>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8 }}>
+                          {SKINS.filter((k) => k.tier === t).map((k) => {
+                            const owned = !!(save.skins || {})[k.id];
+                            const on = worn === k.id;
+                            return (
+                              <button key={k.id} onClick={() => buySkin(k)} style={{
+                                background: S.ink2, cursor: 'pointer', fontFamily: FONT,
+                                border: `1px solid ${on ? k.head : S.p10}`, borderRadius: 10,
+                                padding: '13px 8px 10px', display: 'flex', flexDirection: 'column',
+                                alignItems: 'center', gap: 8, color: S.paper,
+                              }}>
+                                {/* The writer as the board draws it: a ring, a head and a tail of
+                                    trail. Anything more detailed than this is invisible at the size
+                                    it is actually seen. */}
+                                <span style={{ position: 'relative', width: 44, height: 26 }}>
+                                  <span style={{
+                                    position: 'absolute', left: 0, top: 11, width: 30, height: 4,
+                                    borderRadius: 2, background: k.trail,
+                                    opacity: k.style === 'fade' ? 0.45 : 0.8,
+                                    backgroundImage: k.style === 'dash'
+                                      ? `repeating-linear-gradient(90deg, ${k.trail} 0 4px, transparent 4px 8px)`
+                                      : k.style === 'rainbow'
+                                        ? `linear-gradient(90deg, ${k.trail}, ${k.head}, ${k.trail})` : 'none',
+                                  }} />
+                                  <span style={{
+                                    position: 'absolute', right: 0, top: 4, width: 18, height: 18,
+                                    borderRadius: 9, border: `2px solid ${k.head}`,
+                                    boxShadow: `0 0 10px -2px ${k.head}`,
+                                  }} />
+                                  <span style={{
+                                    position: 'absolute', right: 6, top: 10, width: 6, height: 6,
+                                    borderRadius: 3, background: k.head,
+                                  }} />
+                                </span>
+                                <span style={{ fontSize: 11.5, fontWeight: 600 }}>{k.name}</span>
+                                <span style={{
+                                  ...S.label, fontSize: 9,
+                                  color: on ? k.head : owned ? S.p45 : NEON.amber,
+                                }}>{on ? 'WORN' : owned ? 'WEAR' : k.price}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </>
+                );
+              })()}
 
               {sheet === 'rules' && (
                 <>
@@ -9376,6 +9791,23 @@ export default function FoilCut() {
             fontSize: 12, fontWeight: 800, fontVariantNumeric: 'tabular-nums',
             color: pct >= hud.target ? '#bef0ff' : S.paper,
           }}>{Math.round(pct)}%</span>
+          {/* LIMITED CUTS. The thing being spent has to be on screen while it is being spent --
+              a budget the player has to remember is a budget they will overrun once and then
+              stop trusting. Dots, not a number: four left reads faster than "4". */}
+          {hud.sealsMax > 0 && (
+            <span style={{
+              position: 'absolute', top: 5, right: 0, display: 'flex', gap: 4, alignItems: 'center',
+            }}>
+              <span style={{ ...S.label, fontSize: 9, color: S.p38, marginRight: 2 }}>CUTS</span>
+              {Array.from({ length: hud.sealsMax }, (_, k) => (
+                <span key={k} style={{
+                  width: 7, height: 7, borderRadius: 4,
+                  background: k < hud.sealsLeft ? NEON.cyan : 'transparent',
+                  boxShadow: k < hud.sealsLeft ? `0 0 7px -1px ${NEON.cyan}` : `inset 0 0 0 1px ${S.p22}`,
+                }} />
+              ))}
+            </span>
+          )}
         </div>
       </div>
 
