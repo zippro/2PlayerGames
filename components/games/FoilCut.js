@@ -144,6 +144,7 @@ const DOG_LEASH = 28;      // doubles as the leash: it never crosses the wall fo
 const DOG_MIN = 8;         // trail cells before it takes an interest — a nibble is safe
 const DOG_HUNT = 1.45;     // it RUNS once it has your scent, rather than steering
 const DOG_ALERT = 0.35;    // ears up, and a bark, BEFORE the sprint — never on the same frame
+const DOG_LUNGE = 2.6;     // cells it can reach ACROSS the boundary once it is hunting
 
 /* spd 12 makes the cut plus the walk to its start no longer fit; the level becomes a coin flip. */
 const LIGHT_MAX_SPD = 10;
@@ -3414,8 +3415,8 @@ const BRIEFS = {
     what: 'Its draft blows out a spark that is running down your line.',
     act: 'The one fixture you run toward instead of around.' }],
   44: [{ id: 'dog', title: 'THE DOG', glyph: 'dog',
-    what: 'It runs on ground you already hold. Going home stops being free.',
-    act: 'It stiffens and barks before it sprints. That tell is the whole counterplay.' }],
+    what: 'It runs on ground you already hold, and it catches YOU -- not your line. Going home stops being free.',
+    act: 'It stiffens and barks before it sprints. That tell is the whole counterplay: move before it finishes the bark.' }],
   59: [{ id: 'prize', title: 'FENCE IT IN', glyph: 'prize',
     what: 'A fixture is a target, not only a wall. A dashed gift-coloured fence means it is worth taking.',
     act: 'Close a shape all the way around one and it bursts, pays a power-up, and hands you the picture underneath.' }],
@@ -7009,7 +7010,17 @@ export default function FoilCut() {
 
   /* A contact does not cost anything yet — it lights a spark where it happened. */
   const spawnSpark = (s, e, cellIndex) => {
-    if (s.phase !== 'play' || !s.cutting || s.invuln > 0) return;
+    /* INVULNERABILITY GUARDS THE HEART, NOT THE LINE.
+       This used to refuse to light a spark at all while the grace window was open, and that
+       quietly disabled a whole enemy: the dog can only reach the trail where the trail meets
+       painted ground, which is the first moment of a cut -- and the first moment of a cut is
+       exactly when the player has just been handed their 0.6s of grace. Measured on board 151:
+       the dog got into biting range on 21 frames and every single one of them was inside the
+       window, so it lit nothing, ever.
+       A spark is not a hit. It is a run home that the player can win. The heart is taken in
+       hitTrail, which does its own invuln check -- so the grace still does the job it was added
+       for (no losing three hearts to one held finger) without making an enemy imaginary. */
+    if (s.phase !== 'play' || !s.cutting) return;
     if (s.shield > 0) {                       // eaten outright, and visibly
       s.shield = 0; s.shieldPop = 0.5; s.invuln = 0.5;
       cue.free(); vibrate(20);
@@ -7359,14 +7370,25 @@ export default function FoilCut() {
   /* Is there anything worth running at? The old version fell through to "aim at the anchor
      from anywhere on the board", so on a 56-cell line hunting was on for 86% of it — and a
      tell that is on 86% of the time is not a tell, it is the background. */
+  /* THE DOG HUNTS WHAT IT CAN ACTUALLY REACH.
+     This function used to SKIP every trail cell with a painted 4-neighbour, on the reasoning
+     that those are "border territory". But dogWalkable confines the dog to painted ground, and
+     dogBite only fires on a trail cell inside its 3x3 -- so the cells it refused to target were
+     precisely the only ones it could ever bite, and the cells it chased were ones it could
+     never get adjacent to. Measured on board 45, the dog's own teaching board: ninety seconds
+     of cutting, sixty-two frames of hunting, and the dog was in biting range on ZERO of them.
+     It could not touch the player, ever, on any board.
+     Reversed. It now targets the trail where the trail meets ground the player already holds --
+     which is also the honest version of what its card promises: going home stops being free. */
   const pickDogTarget = (s, e) => {
     let bx = -1, by = -1, bd = DOG_LEASH * DOG_LEASH;
     for (let k = 0; k < s.trail.length; k += DOG_STRIDE) {
       const i = s.trail[k], x = i % GW, y = (i / GW) | 0;
-      // A trail cell with a painted 4-neighbour is border territory; skipping those is why a
-      // shallow nibble along the edge has no huntable cell at all and the dog ignores it.
-      if ((x + 1 < GW && s.grid[i + 1] === CLAIMED) || (x > 0 && s.grid[i - 1] === CLAIMED)
-        || (y + 1 < GH && s.grid[i + GW] === CLAIMED) || (y > 0 && s.grid[i - GW] === CLAIMED)) continue;
+      const reachable = (x + 1 < GW && s.grid[i + 1] === CLAIMED)
+        || (x > 0 && s.grid[i - 1] === CLAIMED)
+        || (y + 1 < GH && s.grid[i + GW] === CLAIMED)
+        || (y > 0 && s.grid[i - GW] === CLAIMED);
+      if (!reachable) continue;
       const dx = x + 0.5 - e.x, dy = y + 0.5 - e.y, d2 = dx * dx + dy * dy;
       if (d2 < bd) { bd = d2; bx = x + 0.5; by = y + 0.5; }
     }
@@ -7460,14 +7482,34 @@ export default function FoilCut() {
     e.y = e.fy + (e.cy - e.fy) * f + 0.5;
   };
 
+  /* THE DOG CATCHES THE WRITER, NOT THE LINE.
+     Three passes of archaeology on this enemy, and the answer was that its reach was never the
+     bug -- its TARGET was. It can only stand on painted ground, so the only part of a line it
+     can ever touch is the one cell where that line leaves home; measured on its own teaching
+     board, sixty seconds of cutting produced zero bites. A threat with a one-cell window is not
+     a threat, it is a rumour.
+     Volfied's border enemies do not chase your line at all: they run the boundary and they
+     catch the SHIP. That is also, word for word, what this one's card has always promised --
+     "it runs on ground you already hold, going home stops being free" -- so the card was right
+     and the code was doing something else. It now costs a heart on contact with the writer
+     anywhere on painted ground, cover or no cover, and keeps the line-bite as a bonus for the
+     moment it corners you mid-cut. */
   const dogBite = (s, e) => {
-    if (!s.cutting) {
-      if (s.guardOut && touchingWriter(s, e, 1.2)) groundHit(s);
-      return;
-    }
+    /* IT LUNGES OFF ITS OWN GROUND. The last thing standing between this enemy and doing its
+       job was arithmetic: it may only STAND on painted ground, the writer is almost never on
+       painted ground -- it is out in the open, cutting -- and both reaches were one cell. Two
+       things that can never be in the same place cannot threaten each other.
+       A dog on a boundary can reach across it. Hunting, it reaches DOG_LUNGE cells, which is
+       far enough to take the writer working just off the edge and to bite a line running
+       parallel to the border. Patrolling, it keeps the old one-cell body, so the reach is
+       something the bark earns rather than something it always has. */
+    const reach = e.state === 'hunt' ? DOG_LUNGE : 1.15;
+    if (touchingWriter(s, e, reach)) { groundHit(s); return; }
+    if (!s.cutting) return;
+    const R = e.state === 'hunt' ? 2 : 1;
     const cx = Math.floor(e.x), cy = Math.floor(e.y);
-    for (let ay = -1; ay <= 1; ay++) {
-      for (let ax = -1; ax <= 1; ax++) {
+    for (let ay = -R; ay <= R; ay++) {
+      for (let ax = -R; ax <= R; ax++) {
         const bx = cx + ax, by = cy + ay;
         if (bx < 0 || by < 0 || bx >= GW || by >= GH) continue;
         if (s.grid[by * GW + bx] === TRAIL) { spawnSpark(s, e, by * GW + bx); return; }
