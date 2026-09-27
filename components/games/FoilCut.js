@@ -30,6 +30,9 @@ import {
   ACHIEVEMENTS, achState, achPending, counters, SKINS, TIERS, TIER_COLOR, skinById, pendingClaims,
   MODE_OPENS_AT,
 } from '@/lib/foilcutMeta';
+import {
+  PARTS, PART_BY_ID, BLANK_RIG, readRig, rigEffects, blocked as rigBlocked, nextTier,
+} from '@/lib/foilcutRig';
 
 /* PLAYABLE-AD MODE. The admin's playable studio builds this same bundle with window.__PLAYABLE
    set: { level, store: { ios, android } }. The game then IS the ad -- one board, no consent, no
@@ -88,6 +91,11 @@ const INVULN = 0.6;         // seconds of grace after a rewind hands control bac
 const SWIPE_MIN = 24;       // px before a drag becomes a turn
 const SWIPE_REARM = 34;     // px before the NEXT turn in the same gesture
 const SWIPE_DOM = 1.5;      // axis dominance: a diagonal drag must not fire
+/* ...unless the rake is fitted, and then the band in the middle of the dial is the diagonal.
+   2.4 is wide enough that a deliberate corner-ward flick always lands and narrow enough that a
+   sloppy horizontal one never does -- checked against SWIPE_DOM so the two bands cannot both
+   claim the same gesture. */
+const DIAG_BAND = 2.4;
 const FLICK_DIST = 14;      // px, with speed, fires a genuine flick ~30ms earlier
 const FLICK_SPEED = 0.7;    // px/ms
 const LEAD_FRAC = 0.155;    // DRAW lead as a fraction of the board's short side (~18mm)
@@ -127,7 +135,39 @@ const FUSE_RATE = 12;      // cells/s it eats from the ANCHOR end toward your ha
    hand before the player could finish the thought. At 20 the net is 4 and the relationship the
    paragraph above describes is intact. */
 const SPARK_RATE = 20;
+const WARD_REGROW = 10;
+const COVER_REFUND = 1.0;     // s of cover returned per percent a seal pays
+const COVER_SCALE = 1.5;      // authored cover seconds, rescaled to the sector's new length       // s before a tier-2 ward cell comes back, once per board
 const SPARK_COOLDOWN = 1.4;   // s before the same enemy can light another
+
+/* WHAT EACH THREAT COSTS, and why the answer cannot be "one heart" for all of them.
+   A spark is a race, not a hit: it runs back along your own line toward your hand while you
+   keep cutting forward, so what a threat really costs is the NET closing rate it lights. Every
+   threat lighting the same 20 c/s made the whole roster one enemy wearing seven sprites, which
+   is what the owner was describing when they said the dog does nothing and the game is cheap.
+   Against a 16 c/s cut: net 2 is ten seconds of warning from twenty cells deep, net 16 is
+   nothing at all. Read the table as "how long you have", which is what the player feels.
+     tack   net  2  it never moved. You had every warning there is, so it forgives.
+     drone  net  4  the reference the fuse and the depth mechanic were tuned against.
+     warden net  8  its body. The gun keeps the drone rate, so the body is the worse end.
+     wasp   net 12  small, fast, re-aims. The thing you cannot plan for punishes hardest.
+     hauler net 16  too big to be surprised by, so touching one is simply the line.
+   The two that do not light a spark at all take the heart outright: both stand on ground you
+   already own, where there is no line to run home along. */
+const BITE = {
+  tack:   { rate: 18 },
+  drone:  { rate: 20 },
+  shot:   { rate: 22 },
+  warden: { rate: 24 },
+  mite:   { rate: 24 },   // it is the SPEED that gets you, not the burn
+  wasp:   { rate: 28 },
+  slug:   { rate: 34 },   // big, slow, and touching one is close to the whole line
+  hauler: { rate: 32 },
+  ember:  { rate: 40 },   // nothing else on the board burns this fast: net 24 against the cut
+  dog:    { instant: true },
+  light:  { instant: true },
+};
+const biteOf = (e) => (e && BITE[e.boss ? 'warden' : e.t]) || BITE.drone;
 
 /* Pickups are a parallel array, never a fifth cell state: `grid` is tested against
    EMPTY/CLAIMED/TRAIL/WALL in nine hot paths, and a PICKUP value would read as impassable
@@ -169,6 +209,83 @@ const crewOf = (L) => L.crew || (L.blots || []).map((b) => ({ t: 'drone', ...b }
               second ahead, which is exactly the length of line it punishes.
      tack   — does not move at all. A fixed point your line may not go near. The first threat in
               this game you plan around before you start rather than react to. */
+/* THREE MORE DRONES, because one drone at seven speeds is one drone. The owner asked for a
+   bigger one, a faster one, and one whose spark runs faster, and those are three different
+   questions a board can ask -- "can you fit past it", "can you outrun it", "can you afford to
+   be touched at all".
+   They are PROMOTIONS applied in buildLevel rather than new crew entries in the level data: the
+   500 boards stay exactly the shapes they were authored as, only some of the bodies standing on
+   them change kind. That also means the taper is one table instead of five hundred edits, and
+   the gap the owner pointed at -- one new threat between board 65 and board 201 -- is closed by
+   three of them landing inside it. */
+const DRONE_VARIANTS = [
+  { t: 'mite',  at: 88,  spd: 22, rad: 0,    ring: '#B6FF3C', every: 3 },
+  { t: 'slug',  at: 118, spd: 6,  rad: 1.45, ring: '#FF9A3C', every: 4 },
+  { t: 'ember', at: 162, spd: 11, rad: 0,    ring: '#FF4D4D', every: 4 },
+];
+const VARIANT = Object.fromEntries(DRONE_VARIANTS.map((v) => [v.t, v]));
+
+/* HOW MANY THINGS ARE MOVING ON THE BOARD -- and this, more than any rule, is why the game was
+   boring. MEASURED across all 500 boards: 1.0 to 1.8 roaming bodies per board, chapter two at
+   1.06, which is one drone per sector; 247 boards had a single body deciding the whole fill.
+   Volfied puts four to eight things on screen. A board with one slow drone on it has nothing to
+   read, nothing to wait out and nothing to fear, and no rule change can make it a game.
+   The authored boards keep every shape, fixture and body they were drawn with; this only adds
+   plain drones up to a floor that climbs with depth, seated in fixed spots spread across the
+   board so a board's crew is the same every time it is played. The first four boards stay at
+   one body -- "one cut is half the board" is their lesson -- and a teaching board is kept one
+   below the floor, so the thing its card is about is never lost in a crowd. */
+/* A FLOOR ON THREAT, not on bodies. The first cut of this counted only drifting bodies, and a
+   board that already carried a dog and a beam got four more drones on top of them: board 320
+   measured eight threats and could not be finished at all. Everything that can cost you counts
+   now -- a dog and a beam as a whole threat each, a tack as half, because it never moves and
+   you plan around it once. */
+const crewFloor = (idx, bossTier) => (idx < 4 ? 1 : idx < 12 ? 2 : idx < 40 ? 3 : idx < 120 ? 4
+  : 4.5) + (bossTier ? 1 : 0);
+const threatOf = (b) => { const t = b.t || 'drone'; return t === 'tack' ? 0.5 : 1; };
+const SEATS = [[0.5, 0.3], [0.26, 0.66], [0.74, 0.66], [0.26, 0.24], [0.74, 0.24], [0.5, 0.78],
+  [0.16, 0.46], [0.84, 0.46]];
+const isBody = (b) => { const t = b.t || 'drone'; return t !== 'tack' && t !== 'dog' && t !== 'light'; };
+const topUpCrew = (crew, idx, L, teaching) => {
+  const want = crewFloor(idx, L.bossTier || 0) - (teaching ? 1 : 0);
+  let have = crew.reduce((n, b) => n + threatOf(b), 0);
+  if (have >= want) return crew;
+  const out = crew.slice();
+  // A little faster with depth, never past the authored ceiling a drone was ever given.
+  const spd = Math.round(Math.min(14, 8 + idx / 70));
+  const taken = crew.filter(isBody).map((b) => [b.fx ?? 0.5, b.fy ?? 0.5]);
+  for (let k = 0; k < SEATS.length && have + 0.5 < want; k++) {
+    const seat = SEATS[(idx + k) % SEATS.length];
+    if (taken.some(([x, y]) => Math.hypot(x - seat[0], y - seat[1]) < 0.22)) continue;
+    taken.push(seat);
+    out.push({ t: 'drone', fx: seat[0], fy: seat[1], spd,
+      dir: [(k & 1) ? -1 : 1, (k & 2) ? -1 : 1], added: true });
+    have++;
+  }
+  return out;
+};
+
+/* Deterministic, and deliberately partial: a board always keeps plain drones on it, because a
+   variant is only legible next to the thing it is a variant OF. Twelve slots, one per live
+   variant times two, so the share of promoted bodies climbs 17% -> 33% -> 50% as the three
+   arrive instead of a board turning over all at once. A boss and a marked split pair are never
+   promoted -- both are read by their silhouette. */
+const promoteCrew = (crew, idx) => {
+  const live = DRONE_VARIANTS.filter((v) => idx + 1 >= v.at);
+  if (!live.length) return crew;
+  let n = 0;
+  return crew.map((b) => {
+    if ((b.t || 'drone') !== 'drone' || b.boss === true || b.main === true) return b;
+    // 17% -> 25% -> 33% of a board's plain drones as the three arrive. It measured at 50% in the
+    // first cut, which put two embers, a mite and two slugs on one board and nothing plain to
+    // read them against.
+    const h = (idx * 7 + (n++) * 13) % 12;
+    if (h >= [0, 2, 3, 4][live.length]) return b;
+    const v = live[h % live.length];
+    return { ...b, t: v.t, spd: v.spd };
+  });
+};
+
 const HAULER_R = 1.75;
 const WASP_TURN = 0.75;      // seconds between re-aims
 const TACK_R = 1.45;         // cells: how close a line may come
@@ -176,6 +293,42 @@ const TACK_R = 1.45;         // cells: how close a line may come
 /* A tack holds no territory, so it must not seed the reachability fill: a room with nothing in
    it but a tack is a room you have fenced off, and it should become yours. */
 const VERB_SEEDS = { drift: 'body', lap: 'none', sweep: 'none', dart: 'body', still: 'none' };
+
+/* HOW MANY BODIES HOLD TERRITORY -- the one number that decided whether this was a game.
+   MEASURED, on the shipped build, with a bot that cuts where the marker ISN'T: every board from
+   1 to 500 fell to a SINGLE rail-to-rail cut worth 97% of the interior, in about five seconds.
+   Raising targets from 74 to 92 across the campaign had changed nothing at all, because one cut
+   was already paying 97. That is the owner's "I fake-play every level in five seconds", and it
+   was not a tuning miss, it was the rule:
+     ONE body decides the wild, so a patient player waits for that body to drift beside a rail,
+     fences it into a two-cell strip, and the fill hands them the entire rest of the board.
+   The single-outside rule was itself a fix -- seeding from EVERY enemy let one drone on each
+   side make both sides outside, and a seal paid the one-cell ribbon. Neither extreme is the
+   game. A small AUTHORED set of holders is: the fill claims every room that contains none of
+   them, minions caught inside still die, and a board has to be taken in bites around bodies
+   that actively keep away from each other.
+   The first block stays at one holder on purpose. "One full-height cut is exactly half the
+   board" is L1's lesson and every early target was tuned against it; it is the only place that
+   sentence is allowed to be true. */
+/* A HOLDER HAS A BODY, and this is the half of the fix that geometry enforces rather than
+   hopes for. Separation alone does not stop the five-second cut: three holders are free to line
+   up parallel to a rail and all three fit in one four-cell strip. A body that is three cells
+   across does not fit in a two-cell strip AT ALL -- so the wild can never be squeezed thinner
+   than the things standing in it, and a single cut is bounded by arithmetic instead of by the
+   player's patience. It is the hauler's own design rule ("it cannot be slipped past in a
+   two-cell gap, so it does not chase you, it occupies") applied to the bodies that decide
+   ownership, which is where it matters most. */
+const HOLD_R = 1.6;
+const holdersFor = (idx, bodies, bossTier) => {
+  if (bodies <= 1) return 1;
+  /* Three is the ceiling off the boss boards. Four holders on a 36x52 interior left no room in
+     which a bite could avoid all of them -- it measured as a stall, not as difficulty. */
+  let want = idx < 12 ? 1 : idx < 40 ? 2 : 3;
+  if (bossTier) want = Math.max(want, 2 + Math.min(2, Math.floor((bossTier - 1) / 3)));
+  /* Something has to stay killable. Fencing a minion off is the only permanent removal in the
+     game and the entire point of the SOLVENT drop, so a board never promotes its last body. */
+  return Math.max(1, Math.min(want, bodies - (bodies >= 3 ? 1 : 0)));
+};
 const solidAt = (grid, x, y) => {
   const cx = Math.floor(x), cy = Math.floor(y);
   if (cx < 0 || cy < 0 || cx >= GW || cy >= GH) return true;
@@ -311,178 +464,178 @@ const LEVELS = [
   { name: 'Soft Reach', art: 8, target: 60, can: '#4D7CFF',
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 8 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 8 }] },
-  { name: 'Drainpipe', art: 4, target: 72, can: '#4D7CFF',
+  { name: 'Drainpipe', art: 4, target: 64, can: '#4D7CFF',
     walls: [[8, 2, 2, 20, 'drain']],
     crew: [{ t: 'drone', fx: 0.30, fy: 0.35, dir: [1, -1], spd: 9 }] },
-  { name: 'Brick Pipe', art: 10, target: 72, can: '#00EAFF',
+  { name: 'Brick Pipe', art: 10, target: 66, can: '#00EAFF',
     walls: [[7, 2, 2, 17, 'drain', null, 'spare'],
             [31, 37, 2, 17, 'drain', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 8 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 8 }] },
-  { name: 'Blind Dock', art: 11, target: 72, can: '#9D5CFF',
+  { name: 'Blind Dock', art: 11, target: 64, can: '#9D5CFF',
     walls: [[17, 25, 6, 6, 'ac', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 8 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 8 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 7 }],
     pickups: [{ fx: 0.50, fy: 0.65, kind: 'spare' }] },
-  { name: 'Soft Span', art: 12, target: 72, can: '#B6FF3C',
+  { name: 'Soft Span', art: 12, target: 64, can: '#B6FF3C',
     walls: [[13, 8, 2, 26, 'drain', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 8 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 8 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 7 }] },
-  { name: 'Pincer', art: 5, target: 72, can: '#B6FF3C', fuse: true,
+  { name: 'Pincer', art: 5, target: 66, can: '#B6FF3C', fuse: true,
     walls: [[8, 2, 2, 20, 'drain'], [30, 34, 2, 20, 'drain']],
     crew: [{ t: 'drone', fx: 0.32, fy: 0.30, dir: [1, 1], spd: 10 },
            { t: 'drone', fx: 0.72, fy: 0.66, dir: [-1, -1], spd: 10 }] },
-  { name: 'White Rail', art: 14, target: 72, can: '#00FFA3', fuse: true,
+  { name: 'White Rail', art: 14, target: 65, can: '#00FFA3', fuse: true,
     walls: [[7, 2, 2, 17, 'drain', null, 'spare'],
             [31, 37, 2, 17, 'drain', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 8 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 8 }] },
-  { name: 'Service Road', art: 15, target: 72, can: '#00EAFF', fuse: true,
+  { name: 'Service Road', art: 15, target: 65, can: '#00EAFF', fuse: true,
     walls: [[7, 2, 2, 17, 'drain', null, 'spare'],
             [31, 37, 2, 17, 'drain', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 8 }],
     pickups: [{ fx: 0.50, fy: 0.69, kind: 'spare' }] },
-  { name: 'Grey Lane', art: 16, target: 73, can: '#9D5CFF', fuse: true,
+  { name: 'Grey Lane', art: 16, target: 64, can: '#9D5CFF', fuse: true,
     walls: [[17, 25, 6, 6, 'ac', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 8 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 8 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 7 }] },
-  { name: 'Teeth', art: 11, target: 73, can: '#4D7CFF', fuse: true,
+  { name: 'Teeth', art: 11, target: 67, can: '#4D7CFF', fuse: true,
     crew: [{ t: 'dog', edge: 'bottom', at: 0.50, spd: 10 }] },
-  { name: 'First Rise', art: 18, target: 73, can: '#4D7CFF', fuse: true,
+  { name: 'First Rise', art: 18, target: 65, can: '#4D7CFF', fuse: true,
     walls: [[7, 2, 2, 17, 'drain', null, 'spare'],
             [31, 37, 2, 17, 'drain', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 8 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 8 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 7 }],
     pickups: [{ fx: 0.50, fy: 0.64, kind: 'spare' }] },
-  { name: 'Far Ramp', art: 19, target: 73, can: '#00FFA3', fuse: true,
+  { name: 'Far Ramp', art: 19, target: 66, can: '#00FFA3', fuse: true,
     walls: [[17, 25, 6, 6, 'ac', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 8 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 8 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 7 }] },
-  { name: 'Paper Duct', art: 20, target: 73, can: '#00EAFF', fuse: true,
+  { name: 'Paper Duct', art: 20, target: 66, can: '#00EAFF', fuse: true,
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 8 }] },
-  { name: 'Paper Row', art: 21, target: 73, can: '#9D5CFF', fuse: true,
+  { name: 'Paper Row', art: 21, target: 66, can: '#9D5CFF', fuse: true,
     walls: [[7, 2, 2, 17, 'drain', null, 'spare'],
             [31, 37, 2, 17, 'drain', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 8 }] },
-  { name: 'Fresh Can', art: 6, target: 73, can: '#9D5CFF', fuse: true,
+  { name: 'Fresh Can', art: 6, target: 67, can: '#9D5CFF', fuse: true,
     walls: [[8, 2, 2, 20, 'drain'], [30, 34, 2, 20, 'drain']],
     crew: [{ t: 'drone', fx: 0.32, fy: 0.30, dir: [1, 1], spd: 10 },
            { t: 'drone', fx: 0.72, fy: 0.66, dir: [-1, -1], spd: 10 }],
     pickups: [{ fx: 0.50, fy: 0.52, kind: 'spare' }] },
-  { name: 'Grey Row', art: 23, target: 73, can: '#4D7CFF', fuse: true,
+  { name: 'Grey Row', art: 23, target: 66, can: '#4D7CFF', fuse: true,
     walls: [[17, 25, 6, 6, 'ac', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 8 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 8 }],
     pickups: [{ fx: 0.50, fy: 0.39, kind: 'spare' }] },
-  { name: 'Green Hold', art: 24, target: 73, can: '#00FFA3', fuse: true,
+  { name: 'Green Hold', art: 24, target: 66, can: '#00FFA3', fuse: true,
     walls: [[7, 2, 2, 17, 'drain', null, 'spare'],
             [31, 37, 2, 17, 'drain', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 8 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 8 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 7 }] },
-  { name: 'Red Front', art: 25, target: 73, can: '#00EAFF', fuse: true,
+  { name: 'Red Front', art: 25, target: 66, can: '#00EAFF', fuse: true,
     walls: [[2, 11, 9, 3, 'pipe', null, 'spare'],
             [29, 21, 9, 3, 'pipe', null, 'spare'],
             [2, 33, 9, 3, 'pipe', null, 'spare'],
             [29, 43, 9, 3, 'pipe', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 8 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 8 }] },
-  { name: 'Low Ladder', art: 26, target: 73, can: '#9D5CFF', fuse: true,
+  { name: 'Low Ladder', art: 26, target: 66, can: '#9D5CFF', fuse: true,
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 8 }] },
-  { name: 'Glass Row', art: 7, target: 73, can: '#00EAFF', fuse: true,
+  { name: 'Glass Row', art: 7, target: 67, can: '#00EAFF', fuse: true,
     walls: [[9, 15, 7, 9, 'window'], [24, 31, 7, 9, 'window']],
     crew: [{ t: 'drone', fx: 0.50, fy: 0.15, dir: [1, 1], spd: 12 }] },
-  { name: 'Black Edge', art: 28, target: 73, can: '#4D7CFF', fuse: true,
+  { name: 'Black Edge', art: 28, target: 66, can: '#4D7CFF', fuse: true,
     walls: [[17, 25, 6, 6, 'ac', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 8 }] },
-  { name: 'Hard Duct', art: 29, target: 73, can: '#00FFA3', fuse: true,
+  { name: 'Hard Duct', art: 29, target: 66, can: '#00FFA3', fuse: true,
     walls: [[17, 25, 6, 6, 'ac', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 8 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 8 }] },
-  { name: 'Near Hollow', art: 30, target: 73, can: '#00EAFF', fuse: true,
+  { name: 'Near Hollow', art: 30, target: 66, can: '#00EAFF', fuse: true,
     walls: [[17, 25, 6, 6, 'ac', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 8 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 8 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 7 }] },
-  { name: 'Short Ledge', art: 31, target: 73, can: '#9D5CFF', fuse: true,
+  { name: 'Short Ledge', art: 31, target: 65, can: '#9D5CFF', fuse: true,
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 9 }] },
-  { name: 'Green Mark', art: 32, target: 73, can: '#B6FF3C', fuse: true,
+  { name: 'Green Mark', art: 32, target: 67, can: '#B6FF3C', fuse: true,
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 9 }] },
-  { name: 'Smoke Break', art: 8, target: 74, can: '#9D5CFF', fuse: true,
+  { name: 'Smoke Break', art: 8, target: 68, can: '#9D5CFF', fuse: true,
     walls: [[9, 15, 7, 9, 'window'], [24, 31, 7, 9, 'window']],
     crew: [{ t: 'drone', fx: 0.14, fy: 0.14, dir: [1, 1], spd: 12 },
            { t: 'drone', fx: 0.84, fy: 0.80, dir: [-1, -1], spd: 12 }],
     pickups: [{ fx: 0.50, fy: 0.72, kind: 'smoke' }] },
-  { name: 'Sharp Arch', art: 34, target: 74, can: '#00FFA3', fuse: true,
+  { name: 'Sharp Arch', art: 34, target: 66, can: '#00FFA3', fuse: true,
     walls: [[8, 10, 2, 15, 'drain', null, 'spare'],
             [14, 28, 2, 15, 'drain', null, 'spare'],
             [25, 12, 2, 15, 'drain', null, 'smoke'],
             [31, 30, 2, 15, 'drain', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 9 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 9 }] },
-  { name: 'Short Crack', art: 35, target: 74, can: '#00EAFF', fuse: true,
+  { name: 'Short Crack', art: 35, target: 67, can: '#00EAFF', fuse: true,
     walls: [[7, 2, 2, 17, 'drain', null, 'spare'],
             [31, 37, 2, 17, 'drain', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 9 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 9 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 8 }] },
-  { name: 'Late Ash', art: 36, target: 74, can: '#9D5CFF', fuse: true,
+  { name: 'Late Ash', art: 36, target: 66, can: '#9D5CFF', fuse: true,
     walls: [[7, 2, 2, 17, 'drain', null, 'spare'],
             [31, 37, 2, 17, 'drain', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 9 }] },
-  { name: 'Gold Row', art: 37, target: 74, can: '#B6FF3C', fuse: true,
+  { name: 'Gold Row', art: 37, target: 67, can: '#B6FF3C', fuse: true,
     walls: [[13, 8, 2, 26, 'drain', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 9 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 9 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 8 }] },
-  { name: 'Paper Front', art: 38, target: 74, can: '#4D7CFF', fuse: true,
+  { name: 'Paper Front', art: 38, target: 65, can: '#4D7CFF', fuse: true,
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 9 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 9 }] },
-  { name: 'Gold Cinder', art: 39, target: 74, can: '#00FFA3', fuse: true,
+  { name: 'Gold Cinder', art: 39, target: 67, can: '#00FFA3', fuse: true,
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 9 }] },
-  { name: 'Whole Wall', art: 9, target: 74, can: '#00EAFF', fuse: true,
+  { name: 'Whole Wall', art: 9, target: 69, can: '#00EAFF', fuse: true,
     walls: [[8, 2, 2, 14, 'drain'], [30, 40, 2, 14, 'drain'], [17, 24, 6, 7, 'ac']],
     crew: [{ t: 'drone', fx: 0.28, fy: 0.62, dir: [1, 1], spd: 12 },
            { t: 'drone', fx: 0.76, fy: 0.24, dir: [-1, 1], spd: 12 }] },
-  { name: 'Far Arch', art: 41, target: 74, can: '#9D5CFF', fuse: true,
+  { name: 'Far Arch', art: 41, target: 66, can: '#9D5CFF', fuse: true,
     walls: [[13, 8, 2, 26, 'drain', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 9 }] },
-  { name: 'Slow Smoke', art: 42, target: 74, can: '#B6FF3C', fuse: true,
+  { name: 'Slow Smoke', art: 42, target: 67, can: '#B6FF3C', fuse: true,
     walls: [[7, 2, 2, 17, 'drain', null, 'spare'],
             [31, 37, 2, 17, 'drain', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 9 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 9 }] },
-  { name: 'Near Row', art: 43, target: 74, can: '#4D7CFF', fuse: true,
+  { name: 'Near Row', art: 43, target: 66, can: '#4D7CFF', fuse: true,
     walls: [[7, 2, 2, 17, 'drain', null, 'smoke'],
             [31, 37, 2, 17, 'drain', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 9 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 9 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 8 }],
     pickups: [{ fx: 0.50, fy: 0.40, kind: 'smoke' }] },
-  { name: 'The Dog', art: 10, target: 74, can: '#B6FF3C', fuse: true,
-    crew: [{ t: 'dog', edge: 'bottom', at: 0.50, spd: 9, free: true }] },
-  { name: 'Deep Lantern', art: 45, target: 74, can: '#00EAFF', fuse: true,
+  { name: 'The Dog', art: 10, target: 67, can: '#B6FF3C', fuse: true,
+    crew: [{ t: 'dog', edge: 'bottom', at: 0.50, spd: 9 }] },
+  { name: 'Deep Lantern', art: 45, target: 67, can: '#00EAFF', fuse: true,
     walls: [[13, 8, 2, 26, 'drain', null, 'spare']],
     crew: [{ t: 'dog', edge: 'left', at: 0.5, spd: 9 }],
     pickups: [{ fx: 0.50, fy: 0.32, kind: 'spare' }] },
-  { name: 'Flat Pass', art: 46, target: 74, can: '#9D5CFF', fuse: true,
+  { name: 'Flat Pass', art: 46, target: 66, can: '#9D5CFF', fuse: true,
     walls: [[17, 25, 6, 6, 'ac', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 9 }] },
-  { name: 'Long Lantern', art: 47, target: 74, can: '#B6FF3C', fuse: true,
+  { name: 'Long Lantern', art: 47, target: 66, can: '#B6FF3C', fuse: true,
     walls: [[7, 2, 2, 17, 'drain', null, 'smoke'],
             [31, 37, 2, 17, 'drain', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 9 },
            { t: 'dog', edge: 'top', at: 0.35, spd: 8 }] },
-  { name: 'Soft Ash', art: 48, target: 74, can: '#4D7CFF', fuse: true,
+  { name: 'Soft Ash', art: 48, target: 67, can: '#4D7CFF', fuse: true,
     walls: [[17, 25, 6, 6, 'ac', null, 'spare']],
     crew: [{ t: 'dog', edge: 'bottom', at: 0.5, spd: 9 }] },
   /* 50  Chapter 1's warden, tier 1. */
-  { name: 'Wide Lantern', art: 49, target: 74, can: '#00FFA3', fuse: true, bossTier: 1,
+  { name: 'Wide Lantern', art: 49, target: 66, can: '#00FFA3', fuse: true, bossTier: 1,
     walls: [[7, 2, 2, 15, 'drain', null, 'smoke'],
             [31, 39, 2, 15, 'drain', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 6, boss: true },
@@ -493,81 +646,81 @@ const LEVELS = [
   /* ════ CHAPTER 2 · SHOP FLOOR · 51–100 ════
      Fixtures, cans, and the first thing that runs on your ground.
      Boards between arrivals are practice: they reach only for rules already taught. */
-  { name: 'Copper Court', art: 50, target: 74, can: '#00EAFF', fuse: true,
+  { name: 'Copper Court', art: 50, target: 68, can: '#00EAFF', fuse: true,
     walls: [[7, 2, 2, 17, 'drain', null, 'smoke'],
             [31, 37, 2, 17, 'drain', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 9 },
            { t: 'dog', edge: 'right', at: 0.35, spd: 8 }] },
-  { name: 'Dead Bay', art: 51, target: 74, can: '#9D5CFF', fuse: true,
+  { name: 'Dead Bay', art: 51, target: 68, can: '#9D5CFF', fuse: true,
     walls: [[7, 2, 2, 17, 'drain', null, 'spare'],
             [31, 37, 2, 17, 'drain', null, 'smoke']],
     crew: [{ t: 'dog', edge: 'top', at: 0.3, spd: 9 },
            { t: 'dog', edge: 'bottom', at: 0.7, ccw: true, spd: 9 }],
     pickups: [{ fx: 0.50, fy: 0.45, kind: 'spare' }] },
-  { name: 'Wide Reach', art: 52, target: 75, can: '#B6FF3C', fuse: true,
+  { name: 'Wide Reach', art: 52, target: 67, can: '#B6FF3C', fuse: true,
     walls: [[7, 2, 2, 17, 'drain', null, 'smoke'],
             [31, 37, 2, 17, 'drain', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 9 },
            { t: 'dog', edge: 'bottom', at: 0.35, spd: 8 }] },
-  { name: 'Lead On', art: 12, target: 75, can: '#00EAFF', fuse: true,
+  { name: 'Lead On', art: 12, target: 69, can: '#00EAFF', fuse: true,
     crew: [{ t: 'dog', edge: 'top', at: 0.30, spd: 10 },
            { t: 'dog', edge: 'bottom', at: 0.70, ccw: true, spd: 10 }] },
-  { name: 'Flat Floor', art: 54, target: 75, can: '#00FFA3', fuse: true,
+  { name: 'Flat Floor', art: 54, target: 68, can: '#00FFA3', fuse: true,
     walls: [[7, 2, 2, 17, 'drain', null, 'spare'],
             [31, 37, 2, 17, 'drain', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 9 }],
     pickups: [{ fx: 0.50, fy: 0.31, kind: 'smoke' }] },
-  { name: 'Black Floor', art: 55, target: 75, can: '#00EAFF', fuse: true,
+  { name: 'Black Floor', art: 55, target: 66, can: '#00EAFF', fuse: true,
     walls: [[9, 16, 7, 9, 'window', null, 'spare'],
             [24, 31, 7, 9, 'window', null, 'spare']],
     crew: [{ t: 'dog', edge: 'top', at: 0.5, spd: 9 }] },
-  { name: 'Early Dock', art: 56, target: 75, can: '#9D5CFF', fuse: true,
+  { name: 'Early Dock', art: 56, target: 66, can: '#9D5CFF', fuse: true,
     walls: [[13, 8, 2, 26, 'drain', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 9 },
            { t: 'dog', edge: 'bottom', at: 0.35, spd: 8 }] },
-  { name: 'White Front', art: 57, target: 75, can: '#B6FF3C', fuse: true,
+  { name: 'White Front', art: 57, target: 67, can: '#B6FF3C', fuse: true,
     crew: [{ t: 'dog', edge: 'top', at: 0.3, spd: 9 },
            { t: 'dog', edge: 'bottom', at: 0.7, ccw: true, spd: 9 }],
     pickups: [{ fx: 0.50, fy: 0.60, kind: 'smoke' }] },
-  { name: 'Wide Ramp', art: 58, target: 75, can: '#4D7CFF', fuse: true,
+  { name: 'Wide Ramp', art: 58, target: 68, can: '#4D7CFF', fuse: true,
     walls: [[7, 2, 2, 17, 'drain', null, 'smoke'],
             [31, 37, 2, 17, 'drain', null, 'smoke']],
     crew: [{ t: 'dog', edge: 'top', at: 0.3, spd: 9 },
            { t: 'dog', edge: 'bottom', at: 0.7, ccw: true, spd: 9 }] },
-  { name: 'Both Sides', art: 13, target: 75, can: '#B6FF3C', fuse: true, prizes: true,
+  { name: 'Both Sides', art: 13, target: 69, can: '#B6FF3C', fuse: true, prizes: true,
     walls: [[8, 2, 2, 16, 'drain', null, 'spare'], [30, 38, 2, 16, 'drain', null, 'smoke']],
     crew: [{ t: 'dog', edge: 'bottom', at: 0.50, spd: 10 },
            { t: 'drone', fx: 0.50, fy: 0.30, dir: [1, 1], spd: 11 }] },
-  { name: 'Short Trace', art: 60, target: 75, can: '#00EAFF', fuse: true, prizes: true,
+  { name: 'Short Trace', art: 60, target: 66, can: '#00EAFF', fuse: true, prizes: true,
     walls: [[7, 2, 2, 17, 'drain', null, 'spare'],
             [31, 37, 2, 17, 'drain', null, 'smoke']],
     crew: [{ t: 'dog', edge: 'top', at: 0.3, spd: 9 },
            { t: 'dog', edge: 'bottom', at: 0.7, ccw: true, spd: 9 }] },
-  { name: 'Dry Lamp', art: 61, target: 75, can: '#9D5CFF', fuse: true, prizes: true,
+  { name: 'Dry Lamp', art: 61, target: 67, can: '#9D5CFF', fuse: true, prizes: true,
     walls: [[7, 2, 2, 17, 'drain', null, 'smoke'],
             [31, 37, 2, 17, 'drain', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 9 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 9 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 8 }] },
-  { name: 'Loud Block', art: 62, target: 75, can: '#B6FF3C', fuse: true, prizes: true,
+  { name: 'Loud Block', art: 62, target: 67, can: '#B6FF3C', fuse: true, prizes: true,
     walls: [[2, 11, 9, 3, 'pipe', null, 'spare'],
             [29, 21, 9, 3, 'pipe', null, 'smoke'],
             [2, 33, 9, 3, 'pipe', null, 'smoke'],
             [29, 43, 9, 3, 'pipe', null, 'spare']],
     crew: [{ t: 'dog', edge: 'right', at: 0.5, spd: 9 }] },
-  { name: 'Last Span', art: 63, target: 75, can: '#4D7CFF', fuse: true, prizes: true,
+  { name: 'Last Span', art: 63, target: 67, can: '#4D7CFF', fuse: true, prizes: true,
     walls: [[7, 2, 2, 17, 'drain', null, 'smoke'],
             [31, 37, 2, 17, 'drain', null, 'spare']],
     crew: [{ t: 'dog', edge: 'top', at: 0.3, spd: 9 },
            { t: 'dog', edge: 'bottom', at: 0.7, ccw: true, spd: 9 }] },
-  { name: 'Swarm', art: 17, target: 75, can: '#9D5CFF', fuse: true, prizes: true,
+  { name: 'Swarm', art: 17, target: 69, can: '#9D5CFF', fuse: true, prizes: true,
     walls: [[8, 2, 2, 18, 'drain'], [30, 36, 2, 18, 'drain'], [17, 26, 6, 6, 'ac']],
     crew: [{ t: 'drone', fx: 0.32, fy: 0.28, dir: [1, 1], spd: 12 },
            { t: 'drone', fx: 0.52, fy: 0.68, dir: [-1, 1], spd: 12 },
            { t: 'drone', fx: 0.82, fy: 0.20, dir: [-1, -1], spd: 12 },
            { t: 'light', t0: 0.30, spd: 9, width: 1.5 }],
     pickups: [{ fx: 0.50, fy: 0.90, kind: 'smoke' }] },
-  { name: 'Old Shed', art: 65, target: 75, can: '#00EAFF', fuse: true, prizes: true,
+  { name: 'Old Shed', art: 65, target: 68, can: '#00EAFF', fuse: true, prizes: true,
     walls: [[7, 2, 2, 13, 'drain', null, 'smoke'],
             [31, 41, 2, 13, 'drain', null, 'smoke'],
             [7, 41, 2, 13, 'drain', null, 'smoke'],
@@ -575,22 +728,22 @@ const LEVELS = [
             [17, 25, 6, 6, 'ac', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 9 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 9 }] },
-  { name: 'Early Span', art: 66, target: 75, can: '#9D5CFF', fuse: true, prizes: true,
+  { name: 'Early Span', art: 66, target: 68, can: '#9D5CFF', fuse: true, prizes: true,
     walls: [[7, 2, 2, 17, 'drain', null, 'spare'],
             [31, 37, 2, 17, 'drain', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 9 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 9 }] },
-  { name: 'Flat Reach', art: 67, target: 75, can: '#B6FF3C', fuse: true, prizes: true,
+  { name: 'Flat Reach', art: 67, target: 68, can: '#B6FF3C', fuse: true, prizes: true,
     walls: [[9, 16, 7, 9, 'window', null, 'smoke'],
             [24, 31, 7, 9, 'window', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 9 },
            { t: 'dog', edge: 'top', at: 0.35, spd: 8 }] },
-  { name: 'Iron Row', art: 68, target: 75, can: '#4D7CFF', fuse: true, prizes: true,
+  { name: 'Iron Row', art: 68, target: 68, can: '#4D7CFF', fuse: true, prizes: true,
     walls: [[7, 2, 2, 17, 'drain', null, 'smoke'],
             [31, 37, 2, 17, 'drain', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 9 },
            { t: 'dog', edge: 'bottom', at: 0.35, spd: 8 }] },
-  { name: 'The Underpass', art: 69, target: 75, can: '#00FFA3', fuse: true, prizes: true,
+  { name: 'The Underpass', art: 69, target: 68, can: '#00FFA3', fuse: true, prizes: true,
     walls: [[7, 2, 2, 13, 'drain', null, 'smoke'],
             [31, 41, 2, 13, 'drain', null, 'smoke'],
             [7, 41, 2, 13, 'drain', null, 'smoke'],
@@ -598,19 +751,19 @@ const LEVELS = [
             [17, 25, 6, 6, 'ac', null, 'smoke']],
     crew: [{ t: 'dog', edge: 'top', at: 0.3, spd: 9 },
            { t: 'dog', edge: 'bottom', at: 0.7, ccw: true, spd: 9 }] },
-  { name: 'Searchlight', art: 14, target: 75, can: '#9D5CFF', fuse: true,
+  { name: 'Searchlight', art: 14, target: 69, can: '#9D5CFF', fuse: true,
     crew: [{ t: 'drone', fx: 0.24, fy: 0.30, dir: [1, 1], spd: 10 },
            { t: 'light', t0: 0.42, spd: 7, width: 1.5 }] },
-  { name: 'Glass Mark', art: 71, target: 75, can: '#9D5CFF', fuse: true, prizes: true,
+  { name: 'Glass Mark', art: 71, target: 67, can: '#9D5CFF', fuse: true, prizes: true,
     walls: [[7, 2, 2, 17, 'drain', null, 'spare'],
             [31, 37, 2, 17, 'drain', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 9 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 9 }] },
-  { name: 'Loud Span', art: 72, target: 75, can: '#B6FF3C', fuse: true, prizes: true,
+  { name: 'Loud Span', art: 72, target: 68, can: '#B6FF3C', fuse: true, prizes: true,
     walls: [[13, 8, 2, 26, 'drain', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 10 },
            { t: 'dog', edge: 'bottom', at: 0.35, spd: 9 }] },
-  { name: 'Thin Front', art: 73, target: 76, can: '#4D7CFF', fuse: true, prizes: true,
+  { name: 'Thin Front', art: 73, target: 69, can: '#4D7CFF', fuse: true, prizes: true,
     walls: [[7, 2, 2, 13, 'drain', null, 'smoke'],
             [31, 41, 2, 13, 'drain', null, 'spare'],
             [7, 41, 2, 13, 'drain', null, 'spare'],
@@ -618,55 +771,55 @@ const LEVELS = [
             [17, 25, 6, 6, 'ac', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 10 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 10 }] },
-  { name: 'Grey Hollow', art: 74, target: 76, can: '#00FFA3', fuse: true, prizes: true,
+  { name: 'Grey Hollow', art: 74, target: 67, can: '#00FFA3', fuse: true, prizes: true,
     walls: [[17, 13, 5, 6, 'ac', null, 'smoke'],
             [18, 37, 5, 6, 'ac', null, 'spare']],
     crew: [{ t: 'dog', edge: 'top', at: 0.3, spd: 10 },
            { t: 'dog', edge: 'bottom', at: 0.7, ccw: true, spd: 10 }] },
-  { name: 'Green Row', art: 75, target: 76, can: '#00EAFF', fuse: true,
+  { name: 'Green Row', art: 75, target: 68, can: '#00EAFF', fuse: true,
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 10 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 10 }] },
-  { name: 'Steep Shift', art: 76, target: 76, can: '#9D5CFF', fuse: true, prizes: true,
+  { name: 'Steep Shift', art: 76, target: 68, can: '#9D5CFF', fuse: true, prizes: true,
     walls: [[7, 2, 2, 17, 'drain', null, 'smoke'],
             [31, 37, 2, 17, 'drain', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 10 },
            { t: 'light', t0: 0.5, spd: 8, width: 1.5 }] },
-  { name: 'Quiet Yard', art: 77, target: 76, can: '#B6FF3C', fuse: true,
+  { name: 'Quiet Yard', art: 77, target: 68, can: '#B6FF3C', fuse: true,
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 10 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 10 },
            { t: 'light', t0: 0.61, spd: 8, width: 1.6 }] },
-  { name: 'White Cut', art: 78, target: 76, can: '#4D7CFF', fuse: true, prizes: true,
+  { name: 'White Cut', art: 78, target: 68, can: '#4D7CFF', fuse: true, prizes: true,
     walls: [[17, 25, 6, 6, 'ac', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 10 },
            { t: 'light', t0: 0.7, spd: 8, width: 1.5 }],
     pickups: [{ fx: 0.50, fy: 0.38, kind: 'smoke' }] },
-  { name: 'Short Cinder', art: 79, target: 76, can: '#00FFA3', fuse: true, prizes: true,
+  { name: 'Short Cinder', art: 79, target: 69, can: '#00FFA3', fuse: true, prizes: true,
     walls: [[17, 25, 6, 6, 'ac', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 10 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 10 },
            { t: 'light', t0: 0.25, spd: 8, width: 1.6 }],
     pickups: [{ fx: 0.50, fy: 0.58, kind: 'smoke' }] },
-  { name: 'Early Signal', art: 80, target: 76, can: '#00EAFF', fuse: true, prizes: true,
+  { name: 'Early Signal', art: 80, target: 67, can: '#00EAFF', fuse: true, prizes: true,
     walls: [[2, 11, 9, 3, 'pipe', null, 'spare'],
             [29, 21, 9, 3, 'pipe', null, 'smoke'],
             [2, 33, 9, 3, 'pipe', null, 'spare'],
             [29, 43, 9, 3, 'pipe', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 10 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 10 }] },
-  { name: 'Early Floor', art: 81, target: 76, can: '#9D5CFF', fuse: true, prizes: true,
+  { name: 'Early Floor', art: 81, target: 67, can: '#9D5CFF', fuse: true, prizes: true,
     walls: [[9, 16, 7, 9, 'window', null, 'spare'],
             [24, 31, 7, 9, 'window', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 10 },
            { t: 'light', t0: 0.5, spd: 8, width: 1.5 }] },
-  { name: 'Dry Floor', art: 82, target: 76, can: '#B6FF3C', fuse: true,
+  { name: 'Dry Floor', art: 82, target: 69, can: '#B6FF3C', fuse: true,
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 10 },
            { t: 'light', t0: 0.6000000000000001, spd: 8, width: 1.5 }] },
-  { name: 'Roller', art: 15, target: 76, can: '#4D7CFF', fuse: true, prizes: true,
+  { name: 'Roller', art: 15, target: 70, can: '#4D7CFF', fuse: true, prizes: true,
     walls: [[2, 26, 15, 3, 'scaffold'], [26, 12, 7, 8, 'window']],
     crew: [{ t: 'drone', fx: 0.24, fy: 0.30, dir: [1, 1], spd: 11 },
            { t: 'light', t0: 0.34, spd: 8, width: 1.5 }],
     pickups: [{ fx: 0.50, fy: 0.30, kind: 'roller' }] },
-  { name: 'Red Lane', art: 84, target: 76, can: '#00FFA3', fuse: true, prizes: true,
+  { name: 'Red Lane', art: 84, target: 68, can: '#00FFA3', fuse: true, prizes: true,
     walls: [[2, 11, 9, 3, 'pipe', null, 'smoke'],
             [29, 21, 9, 3, 'pipe', null, 'smoke'],
             [2, 33, 9, 3, 'pipe', null, 'smoke'],
@@ -674,23 +827,23 @@ const LEVELS = [
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 10 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 10 },
            { t: 'light', t0: 0.25, spd: 8, width: 1.6 }] },
-  { name: 'Wet Watch', art: 85, target: 76, can: '#00EAFF', fuse: true, prizes: true,
+  { name: 'Wet Watch', art: 85, target: 67, can: '#00EAFF', fuse: true, prizes: true,
     walls: [[7, 2, 2, 17, 'drain', null, 'smoke'],
             [31, 37, 2, 17, 'drain', null, 'smoke']],
     crew: [{ t: 'dog', edge: 'left', at: 0.5, spd: 10 }] },
-  { name: 'Near Ledge', art: 86, target: 76, can: '#9D5CFF', fuse: true,
+  { name: 'Near Ledge', art: 86, target: 67, can: '#9D5CFF', fuse: true,
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 10 },
            { t: 'dog', edge: 'right', at: 0.35, spd: 9 }],
     pickups: [{ fx: 0.50, fy: 0.53, kind: 'roller' }] },
-  { name: 'Hard Cinder', art: 87, target: 76, can: '#B6FF3C', fuse: true, prizes: true,
+  { name: 'Hard Cinder', art: 87, target: 67, can: '#B6FF3C', fuse: true, prizes: true,
     walls: [[7, 2, 2, 17, 'drain', null, 'smoke'],
             [31, 37, 2, 17, 'drain', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 10 },
            { t: 'light', t0: 0.6000000000000001, spd: 8, width: 1.5 }] },
-  { name: 'The Overpass', art: 88, target: 76, can: '#4D7CFF', fuse: true,
+  { name: 'The Overpass', art: 88, target: 68, can: '#4D7CFF', fuse: true,
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 10 },
            { t: 'light', t0: 0.7, spd: 8, width: 1.5 }] },
-  { name: 'Late Lantern', art: 89, target: 76, can: '#00FFA3', fuse: true, prizes: true,
+  { name: 'Late Lantern', art: 89, target: 67, can: '#00FFA3', fuse: true, prizes: true,
     walls: [[12, 17, 5, 6, 'window', null, 'spare'],
             [23, 17, 5, 6, 'window', null, 'spare'],
             [12, 33, 5, 6, 'window', null, 'spare'],
@@ -699,66 +852,66 @@ const LEVELS = [
   /* ════ CHAPTER 3 · NIGHT WATCH · 101–150 ════
      A beam down the wall and a roller to get you home.
      Boards between arrivals are practice: they reach only for rules already taught. */
-  { name: 'Short Joint', art: 100, target: 76, can: '#00EAFF', fuse: true, prizes: true,
+  { name: 'Short Joint', art: 100, target: 67, can: '#00EAFF', fuse: true, prizes: true,
     walls: [[17, 25, 6, 6, 'ac', null, 'roller']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 10 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 10 }] },
-  { name: 'Iron Cinder', art: 91, target: 76, can: '#9D5CFF', fuse: true, prizes: true,
+  { name: 'Iron Cinder', art: 91, target: 69, can: '#9D5CFF', fuse: true, prizes: true,
     walls: [[9, 16, 7, 9, 'window', null, 'smoke'],
             [24, 31, 7, 9, 'window', null, 'smoke']],
     crew: [{ t: 'dog', edge: 'top', at: 0.5, spd: 10 }] },
-  { name: 'Flat Bay', art: 92, target: 76, can: '#B6FF3C', fuse: true, prizes: true,
+  { name: 'Flat Bay', art: 92, target: 69, can: '#B6FF3C', fuse: true, prizes: true,
     walls: [[7, 2, 2, 17, 'drain', null, 'smoke'],
             [31, 37, 2, 17, 'drain', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 10 },
            { t: 'dog', edge: 'bottom', at: 0.35, spd: 9 }] },
-  { name: 'Dead Ground', art: 93, target: 76, can: '#4D7CFF', fuse: true, prizes: true,
+  { name: 'Dead Ground', art: 93, target: 67, can: '#4D7CFF', fuse: true, prizes: true,
     walls: [[7, 2, 2, 17, 'drain', null, 'roller'],
             [31, 37, 2, 17, 'drain', null, 'roller']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 10 },
            { t: 'light', t0: 0.7, spd: 8, width: 1.5 }],
     pickups: [{ fx: 0.50, fy: 0.34, kind: 'spare' }] },
-  { name: 'High Row', art: 94, target: 77, can: '#00FFA3', fuse: true, prizes: true,
+  { name: 'High Row', art: 94, target: 67, can: '#00FFA3', fuse: true, prizes: true,
     walls: [[9, 16, 7, 9, 'window', null, 'smoke'],
             [24, 31, 7, 9, 'window', null, 'spare']],
     crew: [{ t: 'dog', edge: 'right', at: 0.5, spd: 10 }] },
-  { name: 'Short Gate', art: 95, target: 77, can: '#00EAFF', fuse: true, prizes: true,
+  { name: 'Short Gate', art: 95, target: 69, can: '#00EAFF', fuse: true, prizes: true,
     walls: [[17, 25, 6, 6, 'ac', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 10 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 10 },
            { t: 'dog', edge: 'top', at: 0.5, spd: 9 },
            { t: 'light', t0: 0.28, spd: 7, width: 1.6 }],
     pickups: [{ fx: 0.50, fy: 0.69, kind: 'smoke' }] },
-  { name: 'Cold Span', art: 96, target: 77, can: '#9D5CFF', fuse: true, prizes: true,
+  { name: 'Cold Span', art: 96, target: 67, can: '#9D5CFF', fuse: true, prizes: true,
     walls: [[17, 25, 6, 6, 'ac', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 10 },
            { t: 'light', t0: 0.5, spd: 8, width: 1.5 }] },
-  { name: 'Scaffold', art: 16, target: 77, can: '#00EAFF', fuse: true, prizes: true,
+  { name: 'Scaffold', art: 16, target: 70, can: '#00EAFF', fuse: true, prizes: true,
     walls: [[8, 2, 2, 18, 'drain'], [30, 36, 2, 18, 'drain'], [2, 44, 10, 3, 'scaffold', 55]],
     crew: [{ t: 'drone', fx: 0.32, fy: 0.28, dir: [1, 1], spd: 11 },
            { t: 'drone', fx: 0.72, fy: 0.70, dir: [-1, -1], spd: 11 },
            { t: 'light', t0: 0.30, spd: 8, width: 1.5 }] },
-  { name: 'White Lantern', art: 98, target: 77, can: '#4D7CFF', fuse: true, prizes: true,
+  { name: 'White Lantern', art: 98, target: 69, can: '#4D7CFF', fuse: true, prizes: true,
     walls: [[7, 2, 2, 17, 'drain', null, 'roller'],
             [31, 37, 2, 17, 'drain', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 10 },
            { t: 'dog', edge: 'right', at: 0.35, spd: 9 }],
     pickups: [{ fx: 0.50, fy: 0.44, kind: 'roller' }] },
   /* 100  Chapter 2's warden, tier 2. */
-  { name: 'Dead Ember', art: 99, target: 77, can: '#00FFA3', fuse: true, prizes: true, bossTier: 2,
+  { name: 'Dead Ember', art: 99, target: 68, can: '#00FFA3', fuse: true, prizes: true, bossTier: 2,
     walls: [[7, 2, 2, 15, 'drain', null, 'roller'],
             [31, 39, 2, 15, 'drain', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 7, boss: true },
            { t: 'drone', fx: 0.76, fy: 0.26, dir: [-1, 1], spd: 10 },
            { t: 'dog', edge: 'top', at: 0.35, spd: 9 }] },
 
-  { name: 'The Alley', art: 18, target: 77, can: '#B6FF3C', fuse: true, prizes: true,
+  { name: 'The Alley', art: 18, target: 70, can: '#B6FF3C', fuse: true, prizes: true,
     walls: [[2, 10, 9, 3, 'pipe'], [29, 20, 9, 3, 'pipe'],
             [2, 32, 9, 3, 'pipe'], [29, 42, 9, 3, 'pipe'], [16, 24, 8, 8, 'ac']],
     crew: [{ t: 'dog', edge: 'top', at: 0.25, spd: 11 },
            { t: 'dog', edge: 'bottom', at: 0.75, ccw: true, spd: 11 },
            { t: 'drone', fx: 0.50, fy: 0.72, dir: [1, -1], spd: 12 }] },
-  { name: 'Black Shift', art: 101, target: 77, can: '#9D5CFF', fuse: true, prizes: true,
+  { name: 'Black Shift', art: 101, target: 69, can: '#9D5CFF', fuse: true, prizes: true,
     walls: [[8, 10, 2, 15, 'drain', null, 'smoke'],
             [14, 28, 2, 15, 'drain', null, 'smoke'],
             [25, 12, 2, 15, 'drain', null, 'smoke'],
@@ -766,18 +919,18 @@ const LEVELS = [
     crew: [{ t: 'dog', edge: 'top', at: 0.3, spd: 10 },
            { t: 'dog', edge: 'bottom', at: 0.7, ccw: true, spd: 10 }],
     pickups: [{ fx: 0.50, fy: 0.50, kind: 'smoke' }] },
-  { name: 'Wide Row', art: 102, target: 77, can: '#B6FF3C', fuse: true, prizes: true,
+  { name: 'Wide Row', art: 102, target: 67, can: '#B6FF3C', fuse: true, prizes: true,
     walls: [[7, 2, 2, 17, 'drain', null, 'roller'],
             [31, 37, 2, 17, 'drain', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 10 },
            { t: 'dog', edge: 'right', at: 0.4, spd: 9 },
            { t: 'light', t0: 0.69, spd: 7, width: 1.5 }] },
-  { name: 'Blind Vent', art: 103, target: 77, can: '#4D7CFF', fuse: true, prizes: true,
+  { name: 'Blind Vent', art: 103, target: 68, can: '#4D7CFF', fuse: true, prizes: true,
     walls: [[9, 16, 7, 9, 'window', null, 'roller'],
             [24, 31, 7, 9, 'window', null, 'smoke']],
     crew: [{ t: 'dog', edge: 'top', at: 0.3, spd: 10 },
            { t: 'dog', edge: 'bottom', at: 0.7, ccw: true, spd: 10 }] },
-  { name: 'Masterpiece', art: 19, target: 77, can: '#9D5CFF', fuse: true, prizes: true,
+  { name: 'Masterpiece', art: 19, target: 71, can: '#9D5CFF', fuse: true, prizes: true,
     walls: [[8, 2, 2, 16, 'drain'], [30, 38, 2, 16, 'drain'],
             [15, 22, 10, 6, 'ac'], [2, 44, 10, 3, 'scaffold', 55]],
     crew: [{ t: 'drone', fx: 0.30, fy: 0.14, dir: [1, 1], spd: 12 },
@@ -785,79 +938,79 @@ const LEVELS = [
            { t: 'dog', edge: 'left', at: 0.50, spd: 11 },
            { t: 'light', t0: 0.26, spd: 10, width: 1.5 }],
     pickups: [{ fx: 0.50, fy: 0.34, kind: 'roller' }] },
-  { name: 'New Fall', art: 105, target: 77, can: '#00EAFF', fuse: true, prizes: true,
+  { name: 'New Fall', art: 105, target: 68, can: '#00EAFF', fuse: true, prizes: true,
     walls: [[8, 2, 2, 16, 'drain', null, 'smoke'],
             [2, 44, 10, 3, 'scaffold', 64]],
     crew: [{ t: 'dog', edge: 'top', at: 0.3, spd: 10 },
            { t: 'dog', edge: 'bottom', at: 0.7, ccw: true, spd: 10 }] },
-  { name: 'Sharp Break', art: 106, target: 77, can: '#9D5CFF', fuse: true, prizes: true,
+  { name: 'Sharp Break', art: 106, target: 68, can: '#9D5CFF', fuse: true, prizes: true,
     walls: [[13, 8, 2, 26, 'drain', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 10 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 10 }] },
-  { name: 'Low Span', art: 107, target: 77, can: '#B6FF3C', fuse: true,
+  { name: 'Low Span', art: 107, target: 69, can: '#B6FF3C', fuse: true,
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 10 },
            { t: 'dog', edge: 'top', at: 0.4, spd: 9 },
            { t: 'light', t0: 0.3, spd: 7, width: 1.5 }] },
-  { name: 'Gold Joint', art: 108, target: 77, can: '#4D7CFF', fuse: true, prizes: true,
+  { name: 'Gold Joint', art: 108, target: 68, can: '#4D7CFF', fuse: true, prizes: true,
     walls: [[9, 16, 7, 9, 'window', null, 'spare'],
             [24, 31, 7, 9, 'window', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 10 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 10 },
            { t: 'light', t0: 0.73, spd: 8, width: 1.6 }] },
-  { name: 'Iron Dock', art: 109, target: 77, can: '#00FFA3', fuse: true, prizes: true,
+  { name: 'Iron Dock', art: 109, target: 69, can: '#00FFA3', fuse: true, prizes: true,
     walls: [[13, 8, 2, 26, 'drain', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 10 },
            { t: 'dog', edge: 'left', at: 0.35, spd: 9 }] },
-  { name: 'Glass Side', art: 110, target: 77, can: '#00EAFF', fuse: true, prizes: true,
+  { name: 'Glass Side', art: 110, target: 68, can: '#00EAFF', fuse: true, prizes: true,
     walls: [[7, 2, 2, 17, 'drain', null, 'roller'],
             [31, 37, 2, 17, 'drain', null, 'spare']],
     crew: [{ t: 'dog', edge: 'right', at: 0.5, spd: 10 }] },
-  { name: 'Flat Crack', art: 111, target: 77, can: '#9D5CFF', fuse: true,
+  { name: 'Flat Crack', art: 111, target: 68, can: '#9D5CFF', fuse: true,
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 10 },
            { t: 'light', t0: 0.5, spd: 8, width: 1.5 }] },
-  { name: 'Quiet Hold', art: 112, target: 77, can: '#B6FF3C', fuse: true, prizes: true,
+  { name: 'Quiet Hold', art: 112, target: 69, can: '#B6FF3C', fuse: true, prizes: true,
     walls: [[7, 2, 2, 13, 'drain', null, 'smoke'],
             [31, 41, 2, 13, 'drain', null, 'roller'],
             [7, 41, 2, 13, 'drain', null, 'roller'],
             [31, 2, 2, 13, 'drain', null, 'smoke'],
             [17, 25, 6, 6, 'ac', null, 'roller']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 10 }] },
-  { name: 'The Rotunda', art: 20, target: 77, can: '#00EAFF', shape: 'circle', fuse: true,
+  { name: 'The Rotunda', art: 20, target: 66, can: '#00EAFF', shape: 'circle', fuse: true,
     crew: [{ t: 'drone', fx: 0.30, fy: 0.35, dir: [1, 1], spd: 9 },
            { t: 'drone', fx: 0.70, fy: 0.62, dir: [-1, 1], spd: 9 }] },
-  { name: 'Last Bend', art: 114, target: 77, can: '#00FFA3', fuse: true, prizes: true,
+  { name: 'Last Bend', art: 114, target: 69, can: '#00FFA3', fuse: true, prizes: true,
     walls: [[17, 25, 6, 6, 'ac', null, 'roller']],
     crew: [{ t: 'dog', edge: 'right', at: 0.5, spd: 10 }] },
-  { name: 'Quiet Break', art: 115, target: 77, can: '#00EAFF', fuse: true, prizes: true,
+  { name: 'Quiet Break', art: 115, target: 68, can: '#00EAFF', fuse: true, prizes: true,
     walls: [[8, 6, 2, 15, 'drain', null, 'smoke'],
             [30, 6, 2, 15, 'drain', null, 'roller'],
             [2, 30, 12, 3, 'scaffold']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 10 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 10 }] },
-  { name: 'Brick Duct', art: 116, target: 77, can: '#9D5CFF', fuse: true, prizes: true,
+  { name: 'Brick Duct', art: 116, target: 69, can: '#9D5CFF', fuse: true, prizes: true,
     walls: [[9, 16, 7, 9, 'window', null, 'roller'],
             [24, 31, 7, 9, 'window', null, 'roller']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 10 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 10 }] },
-  { name: 'Wide Arch', art: 117, target: 78, can: '#B6FF3C', fuse: true, prizes: true,
+  { name: 'Wide Arch', art: 117, target: 69, can: '#B6FF3C', fuse: true, prizes: true,
     walls: [[17, 13, 5, 6, 'ac', null, 'smoke'],
             [18, 37, 5, 6, 'ac', null, 'roller']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 10 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 10 },
            { t: 'dog', edge: 'left', at: 0.5, spd: 9 },
            { t: 'light', t0: 0.52, spd: 7, width: 1.6 }] },
-  { name: 'Wide Face', art: 118, target: 78, can: '#4D7CFF', fuse: true, prizes: true,
+  { name: 'Wide Face', art: 118, target: 68, can: '#4D7CFF', fuse: true, prizes: true,
     walls: [[8, 6, 2, 15, 'drain', null, 'spare'],
             [30, 6, 2, 15, 'drain', null, 'spare'],
             [2, 30, 12, 3, 'scaffold']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 10 },
            { t: 'light', t0: 0.7, spd: 8, width: 1.5 }],
     pickups: [{ fx: 0.50, fy: 0.46, kind: 'roller' }] },
-  { name: 'Crossroads', art: 23, target: 78, can: '#4D7CFF', shape: 'cross', fuse: true,
+  { name: 'Crossroads', art: 23, target: 67, can: '#4D7CFF', shape: 'cross', fuse: true,
     crew: [{ t: 'drone', fx: 0.50, fy: 0.20, dir: [1, 1], spd: 11 },
            { t: 'drone', fx: 0.50, fy: 0.78, dir: [-1, 1], spd: 11 },
            { t: 'light', t0: 0.40, spd: 8, width: 1.5 }] },
-  { name: 'Thin Lot', art: 120, target: 78, can: '#00EAFF', fuse: true, prizes: true,
+  { name: 'Thin Lot', art: 120, target: 70, can: '#00EAFF', fuse: true, prizes: true,
     walls: [[7, 2, 2, 13, 'drain', null, 'smoke'],
             [31, 41, 2, 13, 'drain', null, 'roller'],
             [7, 41, 2, 13, 'drain', null, 'roller'],
@@ -865,35 +1018,35 @@ const LEVELS = [
             [17, 25, 6, 6, 'ac', null, 'roller']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 10 },
            { t: 'light', t0: 0.4, spd: 8, width: 1.5 }] },
-  { name: 'Glass Rise', art: 121, target: 78, can: '#9D5CFF', fuse: true, prizes: true,
+  { name: 'Glass Rise', art: 121, target: 69, can: '#9D5CFF', fuse: true, prizes: true,
     walls: [[9, 16, 7, 9, 'window', null, 'roller'],
             [24, 31, 7, 9, 'window', null, 'roller']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 10 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 10 }] },
-  { name: 'High Ladder', art: 122, target: 78, can: '#B6FF3C', fuse: true, prizes: true,
+  { name: 'High Ladder', art: 122, target: 70, can: '#B6FF3C', fuse: true, prizes: true,
     walls: [[7, 2, 2, 17, 'drain', null, 'roller'],
             [31, 37, 2, 17, 'drain', null, 'roller']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 10 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 10 }] },
-  { name: 'Steep Drift', art: 123, target: 78, can: '#4D7CFF', fuse: true, prizes: true,
+  { name: 'Steep Drift', art: 123, target: 70, can: '#4D7CFF', fuse: true, prizes: true,
     walls: [[17, 13, 5, 6, 'ac', null, 'roller'],
             [18, 37, 5, 6, 'ac', null, 'roller']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 10 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 10 },
            { t: 'dog', edge: 'top', at: 0.5, spd: 9 },
            { t: 'light', t0: 0.28, spd: 7, width: 1.6 }] },
-  { name: 'Wide Lane', art: 124, target: 78, can: '#00FFA3', fuse: true,
+  { name: 'Wide Lane', art: 124, target: 70, can: '#00FFA3', fuse: true,
     crew: [{ t: 'dog', edge: 'bottom', at: 0.5, spd: 10 }] },
-  { name: 'Cut Corner', art: 24, target: 78, can: '#00EAFF', shape: 'diamond', fuse: true, guard: 55,
+  { name: 'Cut Corner', art: 24, target: 67, can: '#00EAFF', shape: 'diamond', fuse: true, guard: 55,
     crew: [{ t: 'dog', edge: 'bottom', at: 0.50, spd: 11 },
            { t: 'drone', fx: 0.50, fy: 0.40, dir: [1, -1], spd: 11 }],
     pickups: [{ fx: 0.50, fy: 0.62, kind: 'smoke' }] },
-  { name: 'Far Mark', art: 126, target: 78, can: '#9D5CFF', fuse: true, prizes: true,
+  { name: 'Far Mark', art: 126, target: 68, can: '#9D5CFF', fuse: true, prizes: true,
     walls: [[7, 2, 2, 17, 'drain', null, 'smoke'],
             [31, 37, 2, 17, 'drain', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 }],
     pickups: [{ fx: 0.50, fy: 0.55, kind: 'roller' }] },
-  { name: 'Wide Hollow', art: 127, target: 78, can: '#B6FF3C', fuse: true, prizes: true,
+  { name: 'Wide Hollow', art: 127, target: 70, can: '#B6FF3C', fuse: true, prizes: true,
     walls: [[7, 2, 2, 13, 'drain', null, 'spare'],
             [31, 41, 2, 13, 'drain', null, 'smoke'],
             [7, 41, 2, 13, 'drain', null, 'smoke'],
@@ -901,50 +1054,50 @@ const LEVELS = [
             [17, 25, 6, 6, 'ac', null, 'smoke']],
     crew: [{ t: 'dog', edge: 'top', at: 0.3, spd: 11 },
            { t: 'dog', edge: 'bottom', at: 0.7, ccw: true, spd: 11 }] },
-  { name: 'Near Drift', art: 128, target: 78, can: '#4D7CFF', shape: 'tee', fuse: true, prizes: true,
+  { name: 'Near Drift', art: 128, target: 69, can: '#4D7CFF', shape: 'tee', fuse: true, prizes: true,
     walls: [[13, 8, 2, 26, 'drain', null, 'roller']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 11 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 10 }],
     pickups: [{ fx: 0.50, fy: 0.49, kind: 'smoke' }] },
-  { name: 'Gold Vent', art: 129, target: 78, can: '#00FFA3', fuse: true, prizes: true,
+  { name: 'Gold Vent', art: 129, target: 68, can: '#00FFA3', fuse: true, prizes: true,
     walls: [[17, 13, 5, 6, 'ac', null, 'roller'],
             [18, 37, 5, 6, 'ac', null, 'roller']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 11 }] },
-  { name: 'White Line', art: 130, target: 78, can: '#00EAFF', fuse: true, prizes: true,
+  { name: 'White Line', art: 130, target: 68, can: '#00EAFF', fuse: true, prizes: true,
     walls: [[8, 6, 2, 15, 'drain', null, 'spare'],
             [30, 6, 2, 15, 'drain', null, 'spare'],
             [2, 30, 12, 3, 'scaffold']],
     crew: [{ t: 'dog', edge: 'top', at: 0.3, spd: 11 },
            { t: 'dog', edge: 'bottom', at: 0.7, ccw: true, spd: 11 }] },
-  { name: 'Pinch', art: 21, target: 78, can: '#9D5CFF', shape: 'hourglass', fuse: true,
+  { name: 'Pinch', art: 21, target: 67, can: '#9D5CFF', shape: 'hourglass', fuse: true,
     crew: [{ t: 'drone', fx: 0.50, fy: 0.20, dir: [1, 1], spd: 10, main: true },
            { t: 'drone', fx: 0.50, fy: 0.80, dir: [-1, -1], spd: 10, main: true }] },
-  { name: 'Black Lantern', art: 132, target: 78, can: '#B6FF3C', shape: 'tee', fuse: true, prizes: true,
+  { name: 'Black Lantern', art: 132, target: 69, can: '#B6FF3C', shape: 'tee', fuse: true, prizes: true,
     walls: [[13, 8, 2, 26, 'drain', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.5, fy: 0.18, dir: [1, 1], spd: 11, main: true },
            { t: 'drone', fx: 0.5, fy: 0.8, dir: [-1, -1], spd: 11, main: true }] },
-  { name: 'Steep Break', art: 133, target: 78, can: '#4D7CFF', fuse: true, prizes: true,
+  { name: 'Steep Break', art: 133, target: 69, can: '#4D7CFF', fuse: true, prizes: true,
     walls: [[13, 8, 2, 26, 'drain', null, 'roller']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'dog', edge: 'left', at: 0.4, spd: 10 },
            { t: 'light', t0: 0.56, spd: 8, width: 1.5 }] },
-  { name: 'Paper Watch', art: 134, target: 78, can: '#00FFA3', fuse: true, prizes: true,
+  { name: 'Paper Watch', art: 134, target: 70, can: '#00FFA3', fuse: true, prizes: true,
     walls: [[13, 8, 2, 26, 'drain', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.5, fy: 0.18, dir: [1, 1], spd: 11, main: true },
            { t: 'drone', fx: 0.5, fy: 0.8, dir: [-1, -1], spd: 11, main: true }] },
-  { name: 'New Pipe', art: 135, target: 78, can: '#00EAFF', fuse: true, prizes: true,
+  { name: 'New Pipe', art: 135, target: 70, can: '#00EAFF', fuse: true, prizes: true,
     walls: [[7, 2, 2, 17, 'drain', null, 'smoke'],
             [31, 37, 2, 17, 'drain', null, 'roller']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'light', t0: 0.4, spd: 9, width: 1.5 }] },
-  { name: 'Gold Wall', art: 136, target: 78, can: '#9D5CFF', fuse: true, prizes: true,
+  { name: 'Gold Wall', art: 136, target: 70, can: '#9D5CFF', fuse: true, prizes: true,
     walls: [[9, 16, 7, 9, 'window', null, 'smoke'],
             [24, 31, 7, 9, 'window', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 11 }] },
-  { name: 'Quiet Ladder', art: 137, target: 78, can: '#B6FF3C', fuse: true, prizes: true,
+  { name: 'Quiet Ladder', art: 137, target: 70, can: '#B6FF3C', fuse: true, prizes: true,
     walls: [[7, 2, 2, 13, 'drain', null, 'smoke'],
             [31, 41, 2, 13, 'drain', null, 'spare'],
             [7, 41, 2, 13, 'drain', null, 'spare'],
@@ -952,24 +1105,24 @@ const LEVELS = [
             [17, 25, 6, 6, 'ac', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 11 }] },
-  { name: 'Near Stair', art: 138, target: 78, can: '#4D7CFF', fuse: true, prizes: true,
+  { name: 'Near Stair', art: 138, target: 69, can: '#4D7CFF', fuse: true, prizes: true,
     walls: [[17, 25, 6, 6, 'ac', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'dog', edge: 'right', at: 0.4, spd: 10 },
            { t: 'light', t0: 0.69, spd: 8, width: 1.5 }] },
-  { name: 'Rooftops', art: 25, target: 78, can: '#00FFA3', shape: 'skyline', fuse: true,
+  { name: 'Rooftops', art: 25, target: 68, can: '#00FFA3', shape: 'skyline', fuse: true,
     prizes: true, guard: 55,
     walls: [[10, 24, 2, 18, 'drain', null, 'patch'], [28, 30, 2, 18, 'drain', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.24, fy: 0.60, dir: [1, 1], spd: 11 },
            { t: 'drone', fx: 0.76, fy: 0.44, dir: [-1, 1], spd: 11 },
            { t: 'light', t0: 0.30, spd: 9, width: 1.5 }] },
-  { name: 'Soft Trace', art: 140, target: 79, can: '#00EAFF', fuse: true, prizes: true,
+  { name: 'Soft Trace', art: 140, target: 70, can: '#00EAFF', fuse: true, prizes: true,
     walls: [[9, 16, 7, 9, 'window', null, 'roller'],
             [24, 31, 7, 9, 'window', null, 'smoke']],
     crew: [{ t: 'dog', edge: 'top', at: 0.3, spd: 11 },
            { t: 'dog', edge: 'bottom', at: 0.7, ccw: true, spd: 11 }],
     pickups: [{ fx: 0.50, fy: 0.45, kind: 'smoke' }] },
-  { name: 'Steep Front', art: 141, target: 79, can: '#9D5CFF', fuse: true, prizes: true,
+  { name: 'Steep Front', art: 141, target: 69, can: '#9D5CFF', fuse: true, prizes: true,
     walls: [[7, 2, 2, 13, 'drain', null, 'roller'],
             [31, 41, 2, 13, 'drain', null, 'roller'],
             [7, 41, 2, 13, 'drain', null, 'smoke'],
@@ -977,46 +1130,46 @@ const LEVELS = [
             [17, 25, 6, 6, 'ac', null, 'roller']],
     crew: [{ t: 'dog', edge: 'top', at: 0.3, spd: 11 },
            { t: 'dog', edge: 'bottom', at: 0.7, ccw: true, spd: 11 }] },
-  { name: 'Low Bend', art: 142, target: 79, can: '#B6FF3C', fuse: true, prizes: true,
+  { name: 'Low Bend', art: 142, target: 69, can: '#B6FF3C', fuse: true, prizes: true,
     walls: [[17, 13, 5, 6, 'ac', null, 'spare'],
             [18, 37, 5, 6, 'ac', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'dog', edge: 'right', at: 0.4, spd: 10 },
            { t: 'light', t0: 0.69, spd: 8, width: 1.5 }] },
-  { name: 'Sharp Bend', art: 143, target: 79, can: '#4D7CFF', fuse: true,
+  { name: 'Sharp Bend', art: 143, target: 68, can: '#4D7CFF', fuse: true,
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 11 }] },
-  { name: 'Glass Hold', art: 144, target: 79, can: '#00FFA3', fuse: true, prizes: true,
+  { name: 'Glass Hold', art: 144, target: 69, can: '#00FFA3', fuse: true, prizes: true,
     walls: [[7, 2, 2, 17, 'drain', null, 'spare'],
             [31, 37, 2, 17, 'drain', null, 'roller']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 11 },
            { t: 'dog', edge: 'bottom', at: 0.5, spd: 10 },
            { t: 'light', t0: 0.4, spd: 8, width: 1.6 }] },
-  { name: 'The Arch', art: 26, target: 79, can: '#B6FF3C', shape: 'arch', fuse: true,
+  { name: 'The Arch', art: 26, target: 69, can: '#B6FF3C', shape: 'arch', fuse: true,
     prizes: true, guard: 50,
     walls: [[17, 34, 6, 7, 'ac', null, 'patch']],
     crew: [{ t: 'dog', edge: 'bottom', at: 0.35, spd: 11 },
            { t: 'drone', fx: 0.50, fy: 0.45, dir: [1, 1], spd: 12 }],
     pickups: [{ fx: 0.28, fy: 0.30, kind: 'spare' }] },
-  { name: 'Green Back', art: 146, target: 79, can: '#9D5CFF', fuse: true, prizes: true,
+  { name: 'Green Back', art: 146, target: 71, can: '#9D5CFF', fuse: true, prizes: true,
     walls: [[17, 13, 5, 6, 'ac', null, 'spare'],
             [18, 37, 5, 6, 'ac', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 11 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 10 }] },
-  { name: 'Black Break', art: 147, target: 79, can: '#B6FF3C', fuse: true, prizes: true,
+  { name: 'Black Break', art: 147, target: 70, can: '#B6FF3C', fuse: true, prizes: true,
     walls: [[7, 2, 2, 17, 'drain', null, 'roller'],
             [31, 37, 2, 17, 'drain', null, 'spare']],
     crew: [{ t: 'dog', edge: 'top', at: 0.3, spd: 11 },
            { t: 'dog', edge: 'bottom', at: 0.7, ccw: true, spd: 11 }] },
-  { name: 'Blind Shift', art: 148, target: 79, can: '#4D7CFF', fuse: true, prizes: true,
+  { name: 'Blind Shift', art: 148, target: 70, can: '#4D7CFF', fuse: true, prizes: true,
     walls: [[8, 2, 2, 16, 'drain', null, 'roller'],
             [2, 44, 10, 3, 'scaffold', 69]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'light', t0: 0.7, spd: 9, width: 1.5 }] },
   /* 150  Chapter 3's warden, tier 3. */
-  { name: 'Iron Beacon', art: 149, target: 79, can: '#00FFA3', fuse: true, prizes: true, bossTier: 3,
+  { name: 'Iron Beacon', art: 149, target: 71, can: '#00FFA3', fuse: true, prizes: true, bossTier: 3,
     walls: [[7, 2, 2, 15, 'drain', null, 'smoke'],
             [31, 39, 2, 15, 'drain', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 8, boss: true },
@@ -1027,17 +1180,17 @@ const LEVELS = [
   /* ════ CHAPTER 4 · SHAPED GROUND · 151–200 ════
      The wall stops being a rectangle. Nothing else changes.
      Boards between arrivals are practice: they reach only for rules already taught. */
-  { name: 'Dead Bend', art: 0, target: 79, can: '#00EAFF', fuse: true, prizes: true,
+  { name: 'Dead Bend', art: 0, target: 69, can: '#00EAFF', fuse: true, prizes: true,
     walls: [[8, 6, 2, 15, 'drain', null, 'spare'],
             [30, 6, 2, 15, 'drain', null, 'smoke'],
             [2, 30, 12, 3, 'scaffold']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'dog', edge: 'right', at: 0.35, spd: 10 }],
     pickups: [{ fx: 0.50, fy: 0.56, kind: 'roller' }] },
-  { name: 'The Ring', art: 22, target: 79, can: '#B6FF3C', shape: 'donut', fuse: true, guard: 60,
+  { name: 'The Ring', art: 22, target: 67, can: '#B6FF3C', shape: 'donut', fuse: true, guard: 60,
     crew: [{ t: 'drone', fx: 0.20, fy: 0.50, dir: [1, 1], spd: 10 },
            { t: 'dog', edge: 'top', at: 0.50, spd: 10 }] },
-  { name: 'The Cut', art: 2, target: 79, can: '#B6FF3C', fuse: true, prizes: true, guard: 58,
+  { name: 'The Cut', art: 2, target: 69, can: '#B6FF3C', fuse: true, prizes: true, guard: 58,
     walls: [[2, 11, 9, 3, 'pipe', null, 'roller'],
             [29, 21, 9, 3, 'pipe', null, 'roller'],
             [2, 33, 9, 3, 'pipe', null, 'smoke'],
@@ -1045,118 +1198,118 @@ const LEVELS = [
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 11 },
            { t: 'light', t0: 0.61, spd: 9, width: 1.6 }] },
-  { name: 'Short Mark', art: 3, target: 79, can: '#4D7CFF', fuse: true, guard: 58,
+  { name: 'Short Mark', art: 3, target: 69, can: '#4D7CFF', fuse: true, guard: 58,
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 11 },
            { t: 'light', t0: 0.73, spd: 9, width: 1.6 }] },
-  { name: 'Tin Rail', art: 4, target: 79, can: '#00FFA3', fuse: true, prizes: true, guard: 58,
+  { name: 'Tin Rail', art: 4, target: 69, can: '#00FFA3', fuse: true, prizes: true, guard: 58,
     walls: [[7, 2, 2, 17, 'drain', null, 'roller'],
             [31, 37, 2, 17, 'drain', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 11 }] },
-  { name: 'Glass Corner', art: 5, target: 79, can: '#00EAFF', fuse: true, prizes: true, guard: 58,
+  { name: 'Glass Corner', art: 5, target: 69, can: '#00EAFF', fuse: true, prizes: true, guard: 58,
     walls: [[8, 10, 2, 15, 'drain', null, 'patch'],
             [14, 28, 2, 15, 'drain', null, 'roller'],
             [25, 12, 2, 15, 'drain', null, 'smoke'],
             [31, 30, 2, 15, 'drain', null, 'patch']],
     crew: [{ t: 'drone', fx: 0.5, fy: 0.18, dir: [1, 1], spd: 11, main: true },
            { t: 'drone', fx: 0.5, fy: 0.8, dir: [-1, -1], spd: 11, main: true }] },
-  { name: 'Hard Span', art: 6, target: 79, can: '#9D5CFF', fuse: true, prizes: true, guard: 57,
+  { name: 'Hard Span', art: 6, target: 69, can: '#9D5CFF', fuse: true, prizes: true, guard: 57,
     walls: [[9, 16, 7, 9, 'window', null, 'roller'],
             [24, 31, 7, 9, 'window', null, 'roller']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 11 }] },
-  { name: 'Wide Shift', art: 7, target: 79, can: '#B6FF3C', shape: 'ell', fuse: true, prizes: true, guard: 57,
+  { name: 'Wide Shift', art: 7, target: 70, can: '#B6FF3C', shape: 'ell', fuse: true, prizes: true, guard: 57,
     walls: [[7, 2, 2, 17, 'drain', null, 'patch'],
             [31, 37, 2, 17, 'drain', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'dog', edge: 'left', at: 0.4, spd: 10 },
            { t: 'light', t0: 0.56, spd: 8, width: 1.5 }] },
-  { name: 'New Signal', art: 8, target: 79, can: '#4D7CFF', fuse: true, prizes: true, guard: 57,
+  { name: 'New Signal', art: 8, target: 70, can: '#4D7CFF', fuse: true, prizes: true, guard: 57,
     walls: [[7, 2, 2, 17, 'drain', null, 'roller'],
             [31, 37, 2, 17, 'drain', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 11 }] },
-  { name: 'The Corner', art: 27, target: 79, can: '#9D5CFF', shape: 'ell', fuse: true, guard: 50,
+  { name: 'The Corner', art: 27, target: 69, can: '#9D5CFF', shape: 'ell', fuse: true, guard: 50,
     crew: [{ t: 'drone', fx: 0.22, fy: 0.30, dir: [1, 1], spd: 12, main: true },
            { t: 'drone', fx: 0.60, fy: 0.72, dir: [-1, -1], spd: 12, main: true },
            { t: 'dog', edge: 'left', at: 0.40, spd: 11 }] },
-  { name: 'Blind Smoke', art: 10, target: 79, can: '#00EAFF', fuse: true, prizes: true, guard: 57,
+  { name: 'Blind Smoke', art: 10, target: 70, can: '#00EAFF', fuse: true, prizes: true, guard: 57,
     walls: [[9, 16, 7, 9, 'window', null, 'roller'],
             [24, 31, 7, 9, 'window', null, 'roller']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 11 }],
     pickups: [{ fx: 0.50, fy: 0.37, kind: 'spare' }] },
-  { name: 'Long Shed', art: 11, target: 79, can: '#9D5CFF', fuse: true, prizes: true, guard: 57,
+  { name: 'Long Shed', art: 11, target: 70, can: '#9D5CFF', fuse: true, prizes: true, guard: 57,
     walls: [[7, 2, 2, 17, 'drain', null, 'smoke'],
             [31, 37, 2, 17, 'drain', null, 'roller']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'light', t0: 0.5, spd: 9, width: 1.5 }] },
-  { name: 'Far Front', art: 12, target: 79, can: '#B6FF3C', fuse: true, prizes: true, guard: 57,
+  { name: 'Far Front', art: 12, target: 70, can: '#B6FF3C', fuse: true, prizes: true, guard: 57,
     walls: [[9, 16, 7, 9, 'window', null, 'spare'],
             [24, 31, 7, 9, 'window', null, 'patch']],
     crew: [{ t: 'dog', edge: 'top', at: 0.3, spd: 11 },
            { t: 'dog', edge: 'bottom', at: 0.7, ccw: true, spd: 11 }] },
-  { name: 'White Roof', art: 13, target: 79, can: '#4D7CFF', shape: 'circle', fuse: true, prizes: true, guard: 57,
+  { name: 'White Roof', art: 13, target: 70, can: '#4D7CFF', shape: 'circle', fuse: true, prizes: true, guard: 57,
     walls: [[7, 2, 2, 17, 'drain', null, 'smoke'],
             [31, 37, 2, 17, 'drain', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 11 },
            { t: 'dog', edge: 'top', at: 0.5, spd: 10 },
            { t: 'light', t0: 0.28, spd: 8, width: 1.6 }] },
-  { name: 'Green Bend', art: 14, target: 80, can: '#00FFA3', shape: 'arch', fuse: true, prizes: true, guard: 57,
+  { name: 'Green Bend', art: 14, target: 70, can: '#00FFA3', shape: 'arch', fuse: true, prizes: true, guard: 57,
     walls: [[13, 8, 2, 26, 'drain', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 11 },
            { t: 'dog', edge: 'bottom', at: 0.5, spd: 10 },
            { t: 'light', t0: 0.4, spd: 8, width: 1.6 }],
     pickups: [{ fx: 0.50, fy: 0.56, kind: 'roller' }] },
-  { name: 'Soft Line', art: 15, target: 80, can: '#00EAFF', fuse: true, prizes: true, guard: 57,
+  { name: 'Soft Line', art: 15, target: 70, can: '#00EAFF', fuse: true, prizes: true, guard: 57,
     walls: [[8, 6, 2, 15, 'drain', null, 'spare'],
             [30, 6, 2, 15, 'drain', null, 'patch'],
             [2, 30, 12, 3, 'scaffold']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 11 }] },
-  { name: 'Blind Span', art: 16, target: 80, can: '#9D5CFF', fuse: true, guard: 57,
+  { name: 'Blind Span', art: 16, target: 69, can: '#9D5CFF', fuse: true, guard: 57,
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 11 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 10 }] },
-  { name: 'The Gallery', art: 28, target: 80, can: '#4D7CFF', shape: 'tee', fuse: true,
+  { name: 'The Gallery', art: 28, target: 69, can: '#4D7CFF', shape: 'tee', fuse: true,
     prizes: true, guard: 45,
     walls: [[8, 6, 2, 14, 'drain', null, 'patch'], [30, 6, 2, 14, 'drain', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.20, fy: 0.15, dir: [1, 1], spd: 12 },
            { t: 'drone', fx: 0.80, fy: 0.18, dir: [-1, 1], spd: 12 },
            { t: 'light', t0: 0.50, spd: 9, width: 1.5 }],
     pickups: [{ fx: 0.50, fy: 0.62, kind: 'roller' }] },
-  { name: 'Last Drift', art: 18, target: 80, can: '#4D7CFF', fuse: true, prizes: true, guard: 56,
+  { name: 'Last Drift', art: 18, target: 70, can: '#4D7CFF', fuse: true, prizes: true, guard: 56,
     walls: [[9, 16, 7, 9, 'window', null, 'spare'],
             [24, 31, 7, 9, 'window', null, 'patch']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 }] },
-  { name: 'Copper Round', art: 19, target: 80, can: '#00FFA3', fuse: true, guard: 56,
+  { name: 'Copper Round', art: 19, target: 70, can: '#00FFA3', fuse: true, guard: 56,
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'dog', edge: 'left', at: 0.35, spd: 10 }],
     pickups: [{ fx: 0.50, fy: 0.63, kind: 'spare' }] },
-  { name: 'Low Lamp', art: 20, target: 80, can: '#00EAFF', fuse: true, prizes: true, guard: 56,
+  { name: 'Low Lamp', art: 20, target: 70, can: '#00EAFF', fuse: true, prizes: true, guard: 56,
     walls: [[17, 25, 6, 6, 'ac', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 11 },
            { t: 'dog', edge: 'right', at: 0.5, spd: 10 },
            { t: 'light', t0: 0.64, spd: 8, width: 1.6 }] },
-  { name: 'Tin Drift', art: 21, target: 80, can: '#9D5CFF', fuse: true, prizes: true, guard: 56,
+  { name: 'Tin Drift', art: 21, target: 71, can: '#9D5CFF', fuse: true, prizes: true, guard: 56,
     walls: [[17, 25, 6, 6, 'ac', null, 'patch']],
     crew: [{ t: 'dog', edge: 'top', at: 0.5, spd: 11 }] },
-  { name: 'Thin Rise', art: 22, target: 80, can: '#B6FF3C', fuse: true, prizes: true, guard: 56,
+  { name: 'Thin Rise', art: 22, target: 71, can: '#B6FF3C', fuse: true, prizes: true, guard: 56,
     walls: [[7, 2, 2, 17, 'drain', null, 'roller'],
             [31, 37, 2, 17, 'drain', null, 'roller']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 11 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 10 }] },
-  { name: 'Near Joint', art: 23, target: 80, can: '#4D7CFF', fuse: true, prizes: true, guard: 56,
+  { name: 'Near Joint', art: 23, target: 71, can: '#4D7CFF', fuse: true, prizes: true, guard: 56,
     walls: [[9, 16, 7, 9, 'window', null, 'smoke'],
             [24, 31, 7, 9, 'window', null, 'spare']],
     crew: [{ t: 'dog', edge: 'top', at: 0.3, spd: 11 },
            { t: 'dog', edge: 'bottom', at: 0.7, ccw: true, spd: 11 }] },
-  { name: 'Blink', art: 31, target: 80, can: '#00FFA3', shape: 'arch', fuse: true,
+  { name: 'Blink', art: 31, target: 69, can: '#00FFA3', shape: 'arch', fuse: true,
     prizes: true, guard: 48,
     // DIFFERENT PERIODS, not just different phases. The first pair was 3.6+2.6 and 2.8+3.4 —
     // both 7.0s once the 0.8s warning is counted, so they drifted in lockstep forever and the
@@ -1166,29 +1319,29 @@ const LEVELS = [
             [8, 14, 2, 14, 'drain', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.30, fy: 0.30, dir: [1, 1], spd: 12 },
            { t: 'drone', fx: 0.70, fy: 0.62, dir: [-1, -1], spd: 12 }] },
-  { name: 'High Hollow', art: 25, target: 80, can: '#00EAFF', fuse: true, guard: 56,
+  { name: 'High Hollow', art: 25, target: 71, can: '#00EAFF', fuse: true, guard: 56,
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 11 }] },
-  { name: 'Copper Signal', art: 26, target: 80, can: '#9D5CFF', fuse: true, prizes: true, guard: 56,
+  { name: 'Copper Signal', art: 26, target: 70, can: '#9D5CFF', fuse: true, prizes: true, guard: 56,
     walls: [[13, 21, 5, 6, 'window', null, 'patch', [3.6, 2.6]],
             [23, 35, 5, 6, 'window', null, 'smoke', [2.4, 2.8]]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 11 },
            { t: 'light', t0: 0.49, spd: 9, width: 1.6 }] },
-  { name: 'Blind Block', art: 27, target: 80, can: '#B6FF3C', fuse: true, prizes: true, guard: 56,
+  { name: 'Blind Block', art: 27, target: 70, can: '#B6FF3C', fuse: true, prizes: true, guard: 56,
     walls: [[17, 13, 5, 6, 'ac', null, 'roller'],
             [18, 37, 5, 6, 'ac', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 11 },
            { t: 'light', t0: 0.61, spd: 9, width: 1.6 }] },
-  { name: 'Tin Run', art: 28, target: 80, can: '#4D7CFF', fuse: true, prizes: true, guard: 55,
+  { name: 'Tin Run', art: 28, target: 70, can: '#4D7CFF', fuse: true, prizes: true, guard: 55,
     walls: [[12, 17, 5, 6, 'window', null, 'roller'],
             [23, 17, 5, 6, 'window', null, 'roller'],
             [12, 33, 5, 6, 'window', null, 'patch'],
             [23, 33, 5, 6, 'window', null, 'roller']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'dog', edge: 'right', at: 0.35, spd: 10 }] },
-  { name: 'Wide Back', art: 29, target: 80, can: '#00FFA3', fuse: true, prizes: true, guard: 55,
+  { name: 'Wide Back', art: 29, target: 69, can: '#00FFA3', fuse: true, prizes: true, guard: 55,
     walls: [[8, 6, 2, 15, 'drain', null, 'roller'],
             [30, 6, 2, 15, 'drain', null, 'smoke'],
             [2, 30, 12, 3, 'scaffold']],
@@ -1196,19 +1349,19 @@ const LEVELS = [
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 11 },
            { t: 'dog', edge: 'top', at: 0.5, spd: 10 },
            { t: 'light', t0: 0.28, spd: 8, width: 1.6 }] },
-  { name: 'Thin Ledge', art: 30, target: 80, can: '#00EAFF', fuse: true, prizes: true, guard: 55,
+  { name: 'Thin Ledge', art: 30, target: 70, can: '#00EAFF', fuse: true, prizes: true, guard: 55,
     walls: [[7, 2, 2, 17, 'drain', null, 'smoke'],
             [31, 37, 2, 17, 'drain', null, 'roller']],
     crew: [{ t: 'dog', edge: 'top', at: 0.3, spd: 11 },
            { t: 'dog', edge: 'bottom', at: 0.7, ccw: true, spd: 11 }] },
-  { name: 'Near Roof', art: 31, target: 80, can: '#9D5CFF', fuse: true, prizes: true, guard: 55,
+  { name: 'Near Roof', art: 31, target: 71, can: '#9D5CFF', fuse: true, prizes: true, guard: 55,
     walls: [[7, 2, 2, 17, 'drain', null, 'roller'],
             [31, 37, 2, 17, 'drain', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'dog', edge: 'left', at: 0.4, spd: 10 },
            { t: 'light', t0: 0.56, spd: 8, width: 1.5 }],
     pickups: [{ fx: 0.50, fy: 0.60, kind: 'patch' }] },
-  { name: 'Full Circle', art: 29, target: 80, can: '#B6FF3C', shape: 'circle', fuse: true,
+  { name: 'Full Circle', art: 29, target: 71, can: '#B6FF3C', shape: 'circle', fuse: true,
     prizes: true, guard: 45,
     walls: [[18, 24, 5, 6, 'ac', null, 'patch'], [10, 14, 2, 12, 'drain', null, 'smoke']],
     // No marked pair on the finale on purpose: the split is a lovely way to win a level and a
@@ -1219,92 +1372,92 @@ const LEVELS = [
            { t: 'dog', edge: 'bottom', at: 0.50, spd: 11 },
            { t: 'light', t0: 0.36, spd: 9, width: 1.5 }],
     pickups: [{ fx: 0.50, fy: 0.80, kind: 'smoke' }] },
-  { name: 'Steep Ladder', art: 33, target: 80, can: '#4D7CFF', fuse: true, guard: 55,
+  { name: 'Steep Ladder', art: 33, target: 71, can: '#4D7CFF', fuse: true, guard: 55,
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 11 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 10 }] },
-  { name: 'Copper Cinder', art: 34, target: 80, can: '#00FFA3', fuse: true, prizes: true, guard: 55,
+  { name: 'Copper Cinder', art: 34, target: 70, can: '#00FFA3', fuse: true, prizes: true, guard: 55,
     walls: [[7, 2, 2, 17, 'drain', null, 'spare'],
             [31, 37, 2, 17, 'drain', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 11 },
            { t: 'dog', edge: 'bottom', at: 0.5, spd: 10 },
            { t: 'light', t0: 0.4, spd: 8, width: 1.6 }] },
-  { name: 'Thin Mark', art: 35, target: 80, can: '#00EAFF', fuse: true, prizes: true, guard: 55,
+  { name: 'Thin Mark', art: 35, target: 71, can: '#00EAFF', fuse: true, prizes: true, guard: 55,
     walls: [[17, 13, 5, 6, 'ac', null, 'roller'],
             [18, 37, 5, 6, 'ac', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 11 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 10 }] },
-  { name: 'Thin Side', art: 36, target: 80, can: '#9D5CFF', fuse: true, prizes: true, guard: 55,
+  { name: 'Thin Side', art: 36, target: 70, can: '#9D5CFF', fuse: true, prizes: true, guard: 55,
     walls: [[7, 2, 2, 17, 'drain', null, 'spare'],
             [31, 37, 2, 17, 'drain', null, 'patch']],
     crew: [{ t: 'dog', edge: 'right', at: 0.5, spd: 11 }] },
-  { name: 'Wet Face', art: 37, target: 80, can: '#B6FF3C', fuse: true, prizes: true, guard: 55,
+  { name: 'Wet Face', art: 37, target: 69, can: '#B6FF3C', fuse: true, prizes: true, guard: 55,
     walls: [[17, 13, 5, 6, 'ac', null, 'roller'],
             [18, 37, 5, 6, 'ac', null, 'roller']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'dog', edge: 'top', at: 0.4, spd: 10 },
            { t: 'light', t0: 0.3, spd: 8, width: 1.5 }],
     pickups: [{ fx: 0.50, fy: 0.58, kind: 'smoke' }] },
-  { name: 'Flat Joint', art: 38, target: 80, can: '#4D7CFF', fuse: true, prizes: true, guard: 55,
+  { name: 'Flat Joint', art: 38, target: 70, can: '#4D7CFF', fuse: true, prizes: true, guard: 55,
     walls: [[7, 2, 2, 17, 'drain', null, 'spare'],
             [31, 37, 2, 17, 'drain', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 11 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 10 }] },
-  { name: 'Cold Open', art: 30, target: 81, can: '#00EAFF', fuse: true, prizes: true, guard: 50,
+  { name: 'Cold Open', art: 30, target: 69, can: '#00EAFF', fuse: true, prizes: true, guard: 50,
     walls: [[7, 2, 2, 18, 'drain', null, 'patch'], [31, 36, 2, 18, 'drain', null, 'smoke'],
             [24, 26, 6, 6, 'ac', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.30, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'drone', fx: 0.70, fy: 0.70, dir: [-1, -1], spd: 12 },
            { t: 'drone', fx: 0.50, fy: 0.46, dir: [1, -1], spd: 11 }] },
-  { name: 'First Signal', art: 40, target: 81, can: '#00EAFF', fuse: true, guard: 54,
+  { name: 'First Signal', art: 40, target: 70, can: '#00EAFF', fuse: true, guard: 54,
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 11 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 10 }] },
-  { name: 'Wide Turn', art: 41, target: 81, can: '#9D5CFF', fuse: true, prizes: true, guard: 54,
+  { name: 'Wide Turn', art: 41, target: 71, can: '#9D5CFF', fuse: true, prizes: true, guard: 54,
     walls: [[8, 2, 2, 16, 'drain', null, 'smoke'],
             [2, 44, 10, 3, 'scaffold', 56]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 11 },
            { t: 'dog', edge: 'top', at: 0.35, spd: 10 }] },
-  { name: 'Glass Ladder', art: 42, target: 81, can: '#B6FF3C', fuse: true, prizes: true, guard: 54,
+  { name: 'Glass Ladder', art: 42, target: 70, can: '#B6FF3C', fuse: true, prizes: true, guard: 54,
     walls: [[8, 2, 2, 16, 'drain', null, 'spare'],
             [2, 44, 10, 3, 'scaffold', 62]],
     crew: [{ t: 'dog', edge: 'bottom', at: 0.5, spd: 12 }] },
-  { name: 'Low Floor', art: 43, target: 81, can: '#4D7CFF', fuse: true, prizes: true, guard: 54,
+  { name: 'Low Floor', art: 43, target: 70, can: '#4D7CFF', fuse: true, prizes: true, guard: 54,
     walls: [[8, 10, 2, 15, 'drain', null, 'spare'],
             [14, 28, 2, 15, 'drain', null, 'roller'],
             [25, 12, 2, 15, 'drain', null, 'patch'],
             [31, 30, 2, 15, 'drain', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'dog', edge: 'left', at: 0.35, spd: 11 }] },
-  { name: 'Quiet Block', art: 44, target: 81, can: '#00FFA3', fuse: true, prizes: true, guard: 54,
+  { name: 'Quiet Block', art: 44, target: 71, can: '#00FFA3', fuse: true, prizes: true, guard: 54,
     walls: [[17, 25, 6, 6, 'ac', null, 'smoke'],
             [17, 11, 6, 5, 'window', null, 'roller', [2.8, 2.6]]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 12 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 11 }] },
-  { name: 'Glass Yard', art: 45, target: 81, can: '#00EAFF', fuse: true, prizes: true, guard: 54,
+  { name: 'Glass Yard', art: 45, target: 71, can: '#00EAFF', fuse: true, prizes: true, guard: 54,
     walls: [[7, 2, 2, 17, 'drain', null, 'smoke'],
             [31, 37, 2, 17, 'drain', null, 'patch']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 }] },
-  { name: 'Black Pass', art: 46, target: 81, can: '#9D5CFF', fuse: true, prizes: true, guard: 54,
+  { name: 'Black Pass', art: 46, target: 71, can: '#9D5CFF', fuse: true, prizes: true, guard: 54,
     walls: [[17, 25, 6, 6, 'ac', null, 'patch'],
             [17, 11, 6, 5, 'window', null, 'roller', [2.8, 2.6]]],
     crew: [{ t: 'dog', edge: 'bottom', at: 0.5, spd: 12 }] },
-  { name: 'Late Fall', art: 47, target: 81, can: '#B6FF3C', fuse: true, prizes: true, guard: 54,
+  { name: 'Late Fall', art: 47, target: 72, can: '#B6FF3C', fuse: true, prizes: true, guard: 54,
     walls: [[13, 8, 2, 26, 'drain', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 12 }] },
-  { name: 'Two Rooms', art: 32, target: 81, can: '#9D5CFF', shape: 'hourglass', fuse: true,
+  { name: 'Two Rooms', art: 32, target: 69, can: '#9D5CFF', shape: 'hourglass', fuse: true,
     prizes: true, guard: 48,
     walls: [[18, 8, 5, 5, 'ac', null, 'patch'], [18, 44, 5, 5, 'ac', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.50, fy: 0.18, dir: [1, 1], spd: 12, main: true },
            { t: 'drone', fx: 0.50, fy: 0.82, dir: [-1, -1], spd: 12, main: true },
            { t: 'dog', edge: 'top', at: 0.50, spd: 11 }] },
   /* 200  Chapter 4's warden, tier 4. */
-  { name: 'Iron Court', art: 49, target: 81, can: '#00FFA3', fuse: true, prizes: true, guard: 54, bossTier: 4,
+  { name: 'Iron Court', art: 49, target: 71, can: '#00FFA3', fuse: true, prizes: true, guard: 54, bossTier: 4,
     walls: [[7, 2, 2, 15, 'drain', null, 'spare'],
             [31, 39, 2, 15, 'drain', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 9, boss: true },
@@ -1316,62 +1469,62 @@ const LEVELS = [
      Painted ground stops being safe on its own.
      Boards between arrivals are practice: they reach only for rules already taught. */
   /* 201  ARRIVES: hauler. */
-  { name: 'Long Corner', art: 50, target: 81, can: '#00EAFF', fuse: true, prizes: true, guard: 54,
+  { name: 'Long Corner', art: 50, target: 70, can: '#00EAFF', fuse: true, prizes: true, guard: 54,
     walls: [[13, 8, 2, 26, 'drain', null, 'patch']],
     crew: [{ t: 'hauler', fx: 0.76, fy: 0.26, dir: [-1, -1], spd: 7 },
            { t: 'hauler', fx: 0.8, fy: 0.5, dir: [-1, -1], spd: 7 }],
     pickups: [{ fx: 0.50, fy: 0.48, kind: 'smoke' }] },
-  { name: 'Old Round', art: 51, target: 81, can: '#9D5CFF', fuse: true, guard: 53,
+  { name: 'Old Round', art: 51, target: 71, can: '#9D5CFF', fuse: true, guard: 53,
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'light', t0: 0.5, spd: 10, width: 1.5 }] },
-  { name: 'Quiet Run', art: 52, target: 81, can: '#B6FF3C', fuse: true, prizes: true, guard: 53,
+  { name: 'Quiet Run', art: 52, target: 71, can: '#B6FF3C', fuse: true, prizes: true, guard: 53,
     walls: [[8, 6, 2, 15, 'drain', null, 'patch'],
             [30, 6, 2, 15, 'drain', null, 'patch'],
             [2, 30, 12, 3, 'scaffold']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'dog', edge: 'right', at: 0.35, spd: 11 }] },
-  { name: 'Short Vent', art: 53, target: 81, can: '#4D7CFF', fuse: true, prizes: true, guard: 53,
+  { name: 'Short Vent', art: 53, target: 71, can: '#4D7CFF', fuse: true, prizes: true, guard: 53,
     walls: [[2, 11, 9, 3, 'pipe', null, 'roller'],
             [29, 21, 9, 3, 'pipe', null, 'smoke'],
             [2, 33, 9, 3, 'pipe', null, 'roller'],
             [29, 43, 9, 3, 'pipe', null, 'roller']],
     crew: [{ t: 'hauler', fx: 0.2, fy: 0.5, dir: [1, 1], spd: 7 },
            { t: 'hauler', fx: 0.7, fy: 0.7, dir: [1, 1], spd: 7 }] },
-  { name: 'Long Crack', art: 54, target: 81, can: '#00FFA3', fuse: true, prizes: true, guard: 53,
+  { name: 'Long Crack', art: 54, target: 70, can: '#00FFA3', fuse: true, prizes: true, guard: 53,
     walls: [[9, 16, 7, 9, 'window', null, 'patch'],
             [24, 31, 7, 9, 'window', null, 'roller']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 12 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 11 }] },
-  { name: 'Cold Roof', art: 55, target: 81, can: '#00EAFF', shape: 'ell', fuse: true, guard: 53,
+  { name: 'Cold Roof', art: 55, target: 72, can: '#00EAFF', shape: 'ell', fuse: true, guard: 53,
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'dog', edge: 'left', at: 0.4, spd: 11 },
            { t: 'light', t0: 0.56, spd: 9, width: 1.5 }] },
-  { name: 'Deep Turn', art: 56, target: 81, can: '#9D5CFF', shape: 'ell', fuse: true, prizes: true, guard: 53,
+  { name: 'Deep Turn', art: 56, target: 70, can: '#9D5CFF', shape: 'ell', fuse: true, prizes: true, guard: 53,
     walls: [[9, 14, 2, 13, 'drain', null, 'patch', [3.2, 2.2]],
             [19, 26, 2, 13, 'drain', null, 'spare', [2.6, 3]],
             [29, 18, 2, 13, 'drain', null, 'spare', [3.8, 2.4]]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 12 },
            { t: 'light', t0: 0.49, spd: 10, width: 1.6 }] },
-  { name: 'The Stack', art: 33, target: 81, can: '#B6FF3C', shape: 'skyline', fuse: true,
+  { name: 'The Stack', art: 33, target: 70, can: '#B6FF3C', shape: 'skyline', fuse: true,
     prizes: true, guard: 46,
     walls: [[8, 22, 2, 16, 'drain', null, 'smoke'], [14, 30, 2, 16, 'drain', null, 'patch'],
             [25, 26, 2, 16, 'drain', null, 'spare'], [31, 34, 2, 16, 'drain']],
     crew: [{ t: 'drone', fx: 0.26, fy: 0.62, dir: [1, 1], spd: 12 },
            { t: 'drone', fx: 0.74, fy: 0.46, dir: [-1, 1], spd: 12 },
            { t: 'light', t0: 0.34, spd: 10, width: 1.5 }] },
-  { name: 'Loud Rise', art: 58, target: 81, can: '#4D7CFF', fuse: true, prizes: true, guard: 53,
+  { name: 'Loud Rise', art: 58, target: 72, can: '#4D7CFF', fuse: true, prizes: true, guard: 53,
     walls: [[13, 8, 2, 26, 'drain', null, 'spare']],
     crew: [{ t: 'hauler', fx: 0.24, fy: 0.72, dir: [-1, -1], spd: 7 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 12 }] },
-  { name: 'Hard Smoke', art: 59, target: 81, can: '#00FFA3', fuse: true, prizes: true, guard: 53,
+  { name: 'Hard Smoke', art: 59, target: 70, can: '#00FFA3', fuse: true, prizes: true, guard: 53,
     walls: [[8, 6, 2, 15, 'drain', null, 'patch'],
             [30, 6, 2, 15, 'drain', null, 'patch'],
             [2, 30, 12, 3, 'scaffold']],
     crew: [{ t: 'hauler', fx: 0.76, fy: 0.26, dir: [1, -1], spd: 7 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 12 }] },
-  { name: 'New Gate', art: 60, target: 81, can: '#00EAFF', fuse: true, prizes: true, guard: 53,
+  { name: 'New Gate', art: 60, target: 71, can: '#00EAFF', fuse: true, prizes: true, guard: 53,
     walls: [[9, 14, 2, 13, 'drain', null, 'spare', [3.2, 2.2]],
             [19, 26, 2, 13, 'drain', null, 'roller', [2.6, 3]],
             [29, 18, 2, 13, 'drain', null, 'spare', [3.8, 2.4]]],
@@ -1379,7 +1532,7 @@ const LEVELS = [
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 12 },
            { t: 'dog', edge: 'right', at: 0.5, spd: 11 },
            { t: 'light', t0: 0.64, spd: 9, width: 1.6 }] },
-  { name: 'Far Ember', art: 61, target: 81, can: '#9D5CFF', fuse: true, prizes: true, guard: 53,
+  { name: 'Far Ember', art: 61, target: 71, can: '#9D5CFF', fuse: true, prizes: true, guard: 53,
     walls: [[2, 11, 9, 3, 'pipe', null, 'roller'],
             [29, 21, 9, 3, 'pipe', null, 'smoke'],
             [2, 33, 9, 3, 'pipe', null, 'patch'],
@@ -1387,21 +1540,21 @@ const LEVELS = [
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 12 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 11 }] },
-  { name: 'Hard Hold', art: 62, target: 81, can: '#B6FF3C', shape: 'tee', fuse: true, prizes: true, guard: 52,
+  { name: 'Hard Hold', art: 62, target: 72, can: '#B6FF3C', shape: 'tee', fuse: true, prizes: true, guard: 52,
     walls: [[17, 13, 5, 6, 'ac', null, 'spare'],
             [18, 37, 5, 6, 'ac', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'dog', edge: 'bottom', at: 0.4, spd: 11 },
            { t: 'light', t0: 0.43, spd: 9, width: 1.5 }],
     pickups: [{ fx: 0.50, fy: 0.31, kind: 'patch' }] },
-  { name: 'Wide Trace', art: 63, target: 81, can: '#4D7CFF', fuse: true, prizes: true, guard: 52,
+  { name: 'Wide Trace', art: 63, target: 70, can: '#4D7CFF', fuse: true, prizes: true, guard: 52,
     walls: [[8, 6, 2, 15, 'drain', null, 'patch'],
             [30, 6, 2, 15, 'drain', null, 'patch'],
             [2, 30, 12, 3, 'scaffold']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 12 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 11 }] },
-  { name: 'Red Ladder', art: 64, target: 82, can: '#00FFA3', fuse: true, prizes: true, guard: 52,
+  { name: 'Red Ladder', art: 64, target: 71, can: '#00FFA3', fuse: true, prizes: true, guard: 52,
     walls: [[9, 14, 2, 13, 'drain', null, 'spare', [3.2, 2.2]],
             [19, 26, 2, 13, 'drain', null, 'smoke', [2.6, 3]],
             [29, 18, 2, 13, 'drain', null, 'patch', [3.8, 2.4]]],
@@ -1409,19 +1562,19 @@ const LEVELS = [
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 12 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 11 }],
     pickups: [{ fx: 0.50, fy: 0.39, kind: 'spare' }] },
-  { name: 'Late Watch', art: 65, target: 82, can: '#00EAFF', fuse: true, prizes: true, guard: 52,
+  { name: 'Late Watch', art: 65, target: 71, can: '#00EAFF', fuse: true, prizes: true, guard: 52,
     walls: [[8, 2, 2, 16, 'drain', null, 'patch'],
             [2, 44, 10, 3, 'scaffold', 66]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 12 },
            { t: 'light', t0: 0.37, spd: 10, width: 1.6 }] },
-  { name: 'Last Wall', art: 66, target: 82, can: '#9D5CFF', fuse: true, prizes: true, guard: 52,
+  { name: 'Last Wall', art: 66, target: 72, can: '#9D5CFF', fuse: true, prizes: true, guard: 52,
     walls: [[8, 2, 2, 16, 'drain', null, 'spare'],
             [2, 44, 10, 3, 'scaffold', 69]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 12 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 11 }] },
-  { name: 'Paper Lot', art: 67, target: 82, can: '#B6FF3C', fuse: true, prizes: true, guard: 52,
+  { name: 'Paper Lot', art: 67, target: 72, can: '#B6FF3C', fuse: true, prizes: true, guard: 52,
     walls: [[7, 2, 2, 13, 'drain', null, 'spare'],
             [31, 41, 2, 13, 'drain', null, 'roller'],
             [7, 41, 2, 13, 'drain', null, 'patch'],
@@ -1430,68 +1583,68 @@ const LEVELS = [
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 12 },
            { t: 'light', t0: 0.61, spd: 10, width: 1.6 }] },
-  { name: 'Black Bend', art: 68, target: 82, can: '#4D7CFF', fuse: true, prizes: true, guard: 52,
+  { name: 'Black Bend', art: 68, target: 72, can: '#4D7CFF', fuse: true, prizes: true, guard: 52,
     walls: [[17, 13, 5, 6, 'ac', null, 'spare'],
             [18, 37, 5, 6, 'ac', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'dog', edge: 'right', at: 0.35, spd: 11 }] },
-  { name: 'First Pass', art: 69, target: 82, can: '#00FFA3', fuse: true, prizes: true, guard: 52,
+  { name: 'First Pass', art: 69, target: 71, can: '#00FFA3', fuse: true, prizes: true, guard: 52,
     walls: [[7, 2, 2, 17, 'drain', null, 'smoke'],
             [31, 37, 2, 17, 'drain', null, 'smoke']],
     crew: [{ t: 'hauler', fx: 0.5, fy: 0.18, dir: [1, 1], spd: 7 },
            { t: 'hauler', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 7 }],
     pickups: [{ fx: 0.50, fy: 0.40, kind: 'spare' }] },
-  { name: 'Rope Access', art: 70, target: 82, can: '#00EAFF', fuse: true, prizes: true, guard: 52,
+  { name: 'Rope Access', art: 70, target: 72, can: '#00EAFF', fuse: true, prizes: true, guard: 52,
     walls: [[7, 2, 2, 17, 'drain', null, 'spare'],
             [31, 37, 2, 17, 'drain', null, 'patch']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 12 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 11 }] },
-  { name: 'Early Lantern', art: 71, target: 82, can: '#9D5CFF', fuse: true, prizes: true, guard: 52,
+  { name: 'Early Lantern', art: 71, target: 71, can: '#9D5CFF', fuse: true, prizes: true, guard: 52,
     walls: [[7, 2, 2, 17, 'drain', null, 'roller'],
             [31, 37, 2, 17, 'drain', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 12 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 11 }] },
-  { name: 'Blind Run', art: 72, target: 82, can: '#B6FF3C', fuse: true, prizes: true, guard: 52,
+  { name: 'Blind Run', art: 72, target: 71, can: '#B6FF3C', fuse: true, prizes: true, guard: 52,
     walls: [[13, 21, 5, 6, 'window', null, 'roller', [3.6, 2.6]],
             [23, 35, 5, 6, 'window', null, 'smoke', [2.4, 2.8]]],
     crew: [{ t: 'hauler', fx: 0.8, fy: 0.5, dir: [-1, 1], spd: 7 },
            { t: 'dog', edge: 'right', at: 0.4, spd: 11 }] },
-  { name: 'Steep Watch', art: 73, target: 82, can: '#4D7CFF', fuse: true, prizes: true, guard: 51,
+  { name: 'Steep Watch', art: 73, target: 71, can: '#4D7CFF', fuse: true, prizes: true, guard: 51,
     walls: [[8, 2, 2, 16, 'drain', null, 'patch'],
             [2, 44, 10, 3, 'scaffold', 58]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 12 },
            { t: 'light', t0: 0.73, spd: 10, width: 1.6 }] },
-  { name: 'Dry Block', art: 74, target: 82, can: '#00FFA3', fuse: true, prizes: true, guard: 51,
+  { name: 'Dry Block', art: 74, target: 71, can: '#00FFA3', fuse: true, prizes: true, guard: 51,
     walls: [[8, 6, 2, 15, 'drain', null, 'roller'],
             [30, 6, 2, 15, 'drain', null, 'patch'],
             [2, 30, 12, 3, 'scaffold']],
     crew: [{ t: 'hauler', fx: 0.3, fy: 0.24, dir: [-1, -1], spd: 7 },
            { t: 'dog', edge: 'bottom', at: 0.4, spd: 11 }] },
-  { name: 'Soft Vent', art: 75, target: 82, can: '#00EAFF', fuse: true, prizes: true, guard: 51,
+  { name: 'Soft Vent', art: 75, target: 71, can: '#00EAFF', fuse: true, prizes: true, guard: 51,
     walls: [[9, 16, 7, 9, 'window', null, 'roller'],
             [24, 31, 7, 9, 'window', null, 'roller']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'dog', edge: 'left', at: 0.35, spd: 11 }] },
-  { name: 'Quiet Row', art: 76, target: 82, can: '#9D5CFF', fuse: true, prizes: true, guard: 51,
+  { name: 'Quiet Row', art: 76, target: 72, can: '#9D5CFF', fuse: true, prizes: true, guard: 51,
     walls: [[7, 2, 2, 17, 'drain', null, 'roller'],
             [31, 37, 2, 17, 'drain', null, 'roller']],
     crew: [{ t: 'hauler', fx: 0.24, fy: 0.72, dir: [-1, 1], spd: 7 },
            { t: 'hauler', fx: 0.2, fy: 0.5, dir: [-1, 1], spd: 7 }],
     pickups: [{ fx: 0.50, fy: 0.54, kind: 'roller' }] },
-  { name: 'Black Round', art: 77, target: 82, can: '#B6FF3C', fuse: true, prizes: true, guard: 51,
+  { name: 'Black Round', art: 77, target: 71, can: '#B6FF3C', fuse: true, prizes: true, guard: 51,
     walls: [[17, 13, 5, 6, 'ac', null, 'spare'],
             [18, 37, 5, 6, 'ac', null, 'roller']],
     crew: [{ t: 'dog', edge: 'top', at: 0.5, spd: 12 }] },
-  { name: 'Quiet Rail', art: 78, target: 82, can: '#4D7CFF', fuse: true, prizes: true, guard: 51,
+  { name: 'Quiet Rail', art: 78, target: 71, can: '#4D7CFF', fuse: true, prizes: true, guard: 51,
     walls: [[17, 25, 6, 6, 'ac', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'dog', edge: 'bottom', at: 0.4, spd: 11 },
            { t: 'light', t0: 0.43, spd: 9, width: 1.5 }],
     pickups: [{ fx: 0.50, fy: 0.60, kind: 'patch' }] },
-  { name: 'Crosswind', art: 34, target: 82, can: '#4D7CFF', shape: 'cross', fuse: true,
+  { name: 'Crosswind', art: 34, target: 69, can: '#4D7CFF', shape: 'cross', fuse: true,
     prizes: true, guard: 45,
     walls: [[17, 25, 6, 6, 'ac', null, 'patch'],
             [15, 8, 4, 5, 'window', null, 'smoke'], [22, 43, 4, 5, 'window', null, 'spare']],
@@ -1499,45 +1652,45 @@ const LEVELS = [
            { t: 'drone', fx: 0.50, fy: 0.80, dir: [-1, 1], spd: 12 },
            { t: 'light', t0: 0.44, spd: 10, width: 1.6 }] },
   /* 231  ARRIVES: tack. */
-  { name: 'Cold Signal', art: 80, target: 82, can: '#00EAFF', fuse: true, prizes: true, guard: 51,
+  { name: 'Cold Signal', art: 80, target: 71, can: '#00EAFF', fuse: true, prizes: true, guard: 51,
     walls: [[13, 21, 5, 6, 'window', null, 'patch', [3.6, 2.6]],
             [23, 35, 5, 6, 'window', null, 'spare', [2.4, 2.8]]],
     crew: [{ t: 'tack', fx: 0.72, fy: 0.5, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.66, fy: 0.36, dir: [1, 1], spd: 0 },
            { t: 'dog', edge: 'right', at: 0.5, spd: 11 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 12 }] },
-  { name: 'New Corner', art: 81, target: 82, can: '#9D5CFF', fuse: true, prizes: true, guard: 51,
+  { name: 'New Corner', art: 81, target: 71, can: '#9D5CFF', fuse: true, prizes: true, guard: 51,
     walls: [[8, 2, 2, 16, 'drain', null, 'spare'],
             [2, 44, 10, 3, 'scaffold', 63]],
     crew: [{ t: 'hauler', fx: 0.8, fy: 0.5, dir: [1, 1], spd: 7 },
            { t: 'hauler', fx: 0.24, fy: 0.72, dir: [1, 1], spd: 7 }],
     pickups: [{ fx: 0.50, fy: 0.45, kind: 'spare' }] },
-  { name: 'Blind Row', art: 82, target: 82, can: '#B6FF3C', fuse: true, guard: 51,
+  { name: 'Blind Row', art: 82, target: 72, can: '#B6FF3C', fuse: true, guard: 51,
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'tack', fx: 0.66, fy: 0.36, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.34, fy: 0.66, dir: [1, 1], spd: 0 }] },
-  { name: 'Blind Watch', art: 83, target: 82, can: '#4D7CFF', fuse: true, prizes: true, guard: 51,
+  { name: 'Blind Watch', art: 83, target: 72, can: '#4D7CFF', fuse: true, prizes: true, guard: 51,
     walls: [[9, 16, 7, 9, 'window', null, 'patch'],
             [24, 31, 7, 9, 'window', null, 'spare']],
     crew: [{ t: 'hauler', fx: 0.3, fy: 0.24, dir: [1, -1], spd: 7 },
            { t: 'hauler', fx: 0.5, fy: 0.18, dir: [1, -1], spd: 7 }] },
-  { name: 'Paper Vent', art: 84, target: 82, can: '#00FFA3', fuse: true, prizes: true, guard: 51,
+  { name: 'Paper Vent', art: 84, target: 71, can: '#00FFA3', fuse: true, prizes: true, guard: 51,
     walls: [[17, 25, 6, 6, 'ac', null, 'spare'],
             [17, 11, 6, 5, 'window', null, 'patch', [2.8, 2.6]]],
     crew: [{ t: 'hauler', fx: 0.7, fy: 0.7, dir: [-1, 1], spd: 7 },
            { t: 'dog', edge: 'right', at: 0.4, spd: 11 }] },
-  { name: 'White Turn', art: 85, target: 82, can: '#00EAFF', fuse: true, prizes: true, guard: 50,
+  { name: 'White Turn', art: 85, target: 73, can: '#00EAFF', fuse: true, prizes: true, guard: 50,
     walls: [[7, 2, 2, 17, 'drain', null, 'spare'],
             [31, 37, 2, 17, 'drain', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'dog', edge: 'top', at: 0.4, spd: 11 },
            { t: 'light', t0: 0.3, spd: 9, width: 1.5 }] },
-  { name: 'Deep Drift', art: 86, target: 82, can: '#9D5CFF', fuse: true, prizes: true, guard: 50,
+  { name: 'Deep Drift', art: 86, target: 72, can: '#9D5CFF', fuse: true, prizes: true, guard: 50,
     walls: [[17, 13, 5, 6, 'ac', null, 'smoke'],
             [18, 37, 5, 6, 'ac', null, 'spare']],
     crew: [{ t: 'hauler', fx: 0.76, fy: 0.26, dir: [-1, -1], spd: 7 },
            { t: 'hauler', fx: 0.8, fy: 0.5, dir: [-1, -1], spd: 7 }] },
-  { name: 'Low Ash', art: 87, target: 82, can: '#B6FF3C', shape: 'arch', fuse: true, prizes: true, guard: 50,
+  { name: 'Low Ash', art: 87, target: 72, can: '#B6FF3C', shape: 'arch', fuse: true, prizes: true, guard: 50,
     walls: [[13, 21, 5, 6, 'window', null, 'roller', [3.6, 2.6]],
             [23, 35, 5, 6, 'window', null, 'roller', [2.4, 2.8]]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
@@ -1545,24 +1698,24 @@ const LEVELS = [
            { t: 'tack', fx: 0.72, fy: 0.5, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.34, fy: 0.36, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.66, fy: 0.36, dir: [1, 1], spd: 0 }] },
-  { name: 'Tin Gate', art: 88, target: 82, can: '#4D7CFF', fuse: true, prizes: true, guard: 50,
+  { name: 'Tin Gate', art: 88, target: 71, can: '#4D7CFF', fuse: true, prizes: true, guard: 50,
     walls: [[13, 21, 5, 6, 'window', null, 'patch', [3.6, 2.6]],
             [23, 35, 5, 6, 'window', null, 'spare', [2.4, 2.8]]],
     crew: [{ t: 'hauler', fx: 0.5, fy: 0.8, dir: [-1, 1], spd: 7 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 12 }] },
-  { name: 'The Keyhole', art: 35, target: 83, can: '#00FFA3', shape: 'donut', fuse: true,
+  { name: 'The Keyhole', art: 35, target: 70, can: '#00FFA3', shape: 'donut', fuse: true,
     prizes: true, guard: 44,
     walls: [[8, 12, 2, 14, 'drain', null, 'patch'], [30, 32, 2, 14, 'drain', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.20, fy: 0.50, dir: [1, 1], spd: 12 },
            { t: 'dog', edge: 'bottom', at: 0.50, spd: 12 },
            { t: 'light', t0: 0.28, spd: 10, width: 1.5 }] },
-  { name: 'Gold Seam', art: 90, target: 83, can: '#00EAFF', fuse: true, prizes: true, guard: 50,
+  { name: 'Gold Seam', art: 90, target: 72, can: '#00EAFF', fuse: true, prizes: true, guard: 50,
     walls: [[7, 2, 2, 17, 'drain', null, 'spare'],
             [31, 37, 2, 17, 'drain', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'tack', fx: 0.66, fy: 0.36, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.34, fy: 0.66, dir: [1, 1], spd: 0 }] },
-  { name: 'Steep Round', art: 91, target: 83, can: '#9D5CFF', fuse: true, prizes: true, guard: 50,
+  { name: 'Steep Round', art: 91, target: 72, can: '#9D5CFF', fuse: true, prizes: true, guard: 50,
     walls: [[7, 2, 2, 13, 'drain', null, 'smoke'],
             [31, 41, 2, 13, 'drain', null, 'spare'],
             [7, 41, 2, 13, 'drain', null, 'roller'],
@@ -1571,37 +1724,37 @@ const LEVELS = [
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'dog', edge: 'left', at: 0.4, spd: 11 },
            { t: 'light', t0: 0.56, spd: 9, width: 1.5 }] },
-  { name: 'Wide Lot', art: 92, target: 83, can: '#B6FF3C', fuse: true, prizes: true, guard: 50,
+  { name: 'Wide Lot', art: 92, target: 71, can: '#B6FF3C', fuse: true, prizes: true, guard: 50,
     walls: [[7, 2, 2, 17, 'drain', null, 'spare'],
             [31, 37, 2, 17, 'drain', null, 'spare']],
     crew: [{ t: 'dog', edge: 'top', at: 0.3, spd: 12 },
            { t: 'dog', edge: 'bottom', at: 0.7, ccw: true, spd: 12 }] },
-  { name: 'Glass Roof', art: 93, target: 83, can: '#4D7CFF', shape: 'tee', fuse: true, prizes: true, guard: 50,
+  { name: 'Glass Roof', art: 93, target: 72, can: '#4D7CFF', shape: 'tee', fuse: true, prizes: true, guard: 50,
     walls: [[13, 21, 5, 6, 'window', null, 'spare', [3.6, 2.6]],
             [23, 35, 5, 6, 'window', null, 'spare', [2.4, 2.8]]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 12 }],
     pickups: [{ fx: 0.50, fy: 0.64, kind: 'smoke' }] },
-  { name: 'Paper Yard', art: 94, target: 83, can: '#00FFA3', fuse: true, prizes: true, guard: 50,
+  { name: 'Paper Yard', art: 94, target: 71, can: '#00FFA3', fuse: true, prizes: true, guard: 50,
     walls: [[7, 2, 2, 17, 'drain', null, 'patch'],
             [31, 37, 2, 17, 'drain', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'dog', edge: 'bottom', at: 0.35, spd: 11 }] },
-  { name: 'Low Cinder', art: 95, target: 83, can: '#00EAFF', fuse: true, prizes: true, guard: 50,
+  { name: 'Low Cinder', art: 95, target: 72, can: '#00EAFF', fuse: true, prizes: true, guard: 50,
     walls: [[17, 25, 6, 6, 'ac', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 12 },
            { t: 'light', t0: 0.37, spd: 10, width: 1.6 }] },
-  { name: 'Hard Ramp', art: 96, target: 83, can: '#9D5CFF', shape: 'tee', fuse: true, guard: 49,
+  { name: 'Hard Ramp', art: 96, target: 72, can: '#9D5CFF', shape: 'tee', fuse: true, guard: 49,
     crew: [{ t: 'hauler', fx: 0.5, fy: 0.18, dir: [-1, 1], spd: 7 },
            { t: 'hauler', fx: 0.5, fy: 0.46, dir: [-1, 1], spd: 7 }] },
-  { name: 'Iron Face', art: 97, target: 83, can: '#B6FF3C', fuse: true, prizes: true, guard: 49,
+  { name: 'Iron Face', art: 97, target: 72, can: '#B6FF3C', fuse: true, prizes: true, guard: 49,
     walls: [[8, 10, 2, 15, 'drain', null, 'roller'],
             [14, 28, 2, 15, 'drain', null, 'smoke'],
             [25, 12, 2, 15, 'drain', null, 'spare'],
             [31, 30, 2, 15, 'drain', null, 'roller']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 }] },
-  { name: 'Sharp Block', art: 98, target: 83, can: '#4D7CFF', fuse: true, prizes: true, guard: 49,
+  { name: 'Sharp Block', art: 98, target: 72, can: '#4D7CFF', fuse: true, prizes: true, guard: 49,
     walls: [[8, 6, 2, 15, 'drain', null, 'roller'],
             [30, 6, 2, 15, 'drain', null, 'patch'],
             [2, 30, 12, 3, 'scaffold']],
@@ -1610,7 +1763,7 @@ const LEVELS = [
            { t: 'dog', edge: 'bottom', at: 0.5, spd: 11 },
            { t: 'light', t0: 0.4, spd: 9, width: 1.6 }] },
   /* 250  Chapter 5's warden, tier 5. */
-  { name: 'Early Pass', art: 99, target: 83, can: '#00FFA3', fuse: true, prizes: true, guard: 49, bossTier: 5,
+  { name: 'Early Pass', art: 99, target: 71, can: '#00FFA3', fuse: true, prizes: true, guard: 49, bossTier: 5,
     walls: [[7, 2, 2, 15, 'drain', null, 'smoke'],
             [31, 39, 2, 15, 'drain', null, 'patch']],
     crew: [{ t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 9, boss: true },
@@ -1621,24 +1774,24 @@ const LEVELS = [
   /* ════ CHAPTER 6 · BLINKWORK · 251–300 ════
      Half the wall is only there half the time.
      Boards between arrivals are practice: they reach only for rules already taught. */
-  { name: 'New Line', art: 100, target: 83, can: '#00EAFF', fuse: true, prizes: true, guard: 49,
+  { name: 'New Line', art: 100, target: 72, can: '#00EAFF', fuse: true, prizes: true, guard: 49,
     walls: [[13, 8, 2, 26, 'drain', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'tack', fx: 0.66, fy: 0.66, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.5, fy: 0.28, dir: [1, 1], spd: 0 }] },
-  { name: 'Gold Span', art: 101, target: 83, can: '#9D5CFF', fuse: true, prizes: true, guard: 49,
+  { name: 'Gold Span', art: 101, target: 71, can: '#9D5CFF', fuse: true, prizes: true, guard: 49,
     walls: [[7, 2, 2, 17, 'drain', null, 'smoke'],
             [31, 37, 2, 17, 'drain', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 12 }],
     pickups: [{ fx: 0.50, fy: 0.60, kind: 'roller' }] },
-  { name: 'Black Roof', art: 102, target: 83, can: '#B6FF3C', fuse: true, prizes: true, guard: 49,
+  { name: 'Black Roof', art: 102, target: 73, can: '#B6FF3C', fuse: true, prizes: true, guard: 49,
     walls: [[9, 16, 7, 9, 'window', null, 'patch'],
             [24, 31, 7, 9, 'window', null, 'patch']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'tack', fx: 0.5, fy: 0.72, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.28, fy: 0.5, dir: [1, 1], spd: 0 }] },
-  { name: 'Copper Bend', art: 103, target: 83, can: '#4D7CFF', shape: 'arch', fuse: true, prizes: true, guard: 49,
+  { name: 'Copper Bend', art: 103, target: 72, can: '#4D7CFF', shape: 'arch', fuse: true, prizes: true, guard: 49,
     walls: [[2, 11, 9, 3, 'pipe', null, 'roller'],
             [29, 21, 9, 3, 'pipe', null, 'smoke'],
             [2, 33, 9, 3, 'pipe', null, 'patch'],
@@ -1646,44 +1799,44 @@ const LEVELS = [
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'dog', edge: 'left', at: 0.4, spd: 11 },
            { t: 'light', t0: 0.56, spd: 9, width: 1.5 }] },
-  { name: 'Grey Round', art: 104, target: 83, can: '#00FFA3', fuse: true, prizes: true, guard: 49,
+  { name: 'Grey Round', art: 104, target: 72, can: '#00FFA3', fuse: true, prizes: true, guard: 49,
     walls: [[8, 2, 2, 16, 'drain', null, 'patch'],
             [2, 44, 10, 3, 'scaffold', 62]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'tack', fx: 0.72, fy: 0.5, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.34, fy: 0.36, dir: [1, 1], spd: 0 }] },
-  { name: 'Dry Side', art: 105, target: 83, can: '#00EAFF', fuse: true, prizes: true, guard: 49,
+  { name: 'Dry Side', art: 105, target: 72, can: '#00EAFF', fuse: true, prizes: true, guard: 49,
     walls: [[17, 13, 5, 6, 'ac', null, 'smoke'],
             [18, 37, 5, 6, 'ac', null, 'patch']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'dog', edge: 'top', at: 0.35, spd: 11 }],
     pickups: [{ fx: 0.50, fy: 0.32, kind: 'smoke' }] },
-  { name: 'Wet Yard', art: 106, target: 83, can: '#9D5CFF', fuse: true, prizes: true, guard: 49,
+  { name: 'Wet Yard', art: 106, target: 73, can: '#9D5CFF', fuse: true, prizes: true, guard: 49,
     walls: [[12, 17, 5, 6, 'window', null, 'spare'],
             [23, 17, 5, 6, 'window', null, 'smoke'],
             [12, 33, 5, 6, 'window', null, 'spare'],
             [23, 33, 5, 6, 'window', null, 'spare']],
     crew: [{ t: 'dog', edge: 'top', at: 0.3, spd: 12 },
            { t: 'dog', edge: 'bottom', at: 0.7, ccw: true, spd: 12 }] },
-  { name: 'Early Mark', art: 107, target: 83, can: '#B6FF3C', fuse: true, prizes: true, guard: 48,
+  { name: 'Early Mark', art: 107, target: 72, can: '#B6FF3C', fuse: true, prizes: true, guard: 48,
     walls: [[17, 25, 6, 6, 'ac', null, 'patch'],
             [17, 11, 6, 5, 'window', null, 'spare', [2.8, 2.6]]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'dog', edge: 'left', at: 0.4, spd: 11 },
            { t: 'light', t0: 0.56, spd: 9, width: 1.5 }],
     pickups: [{ fx: 0.50, fy: 0.66, kind: 'spare' }] },
-  { name: 'Soft Joint', art: 108, target: 83, can: '#4D7CFF', fuse: true, prizes: true, guard: 48,
+  { name: 'Soft Joint', art: 108, target: 71, can: '#4D7CFF', fuse: true, prizes: true, guard: 48,
     walls: [[13, 8, 2, 26, 'drain', null, 'roller']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'tack', fx: 0.66, fy: 0.66, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.5, fy: 0.28, dir: [1, 1], spd: 0 }] },
-  { name: 'Hard Lantern', art: 109, target: 83, can: '#00FFA3', fuse: true, prizes: true, guard: 48,
+  { name: 'Hard Lantern', art: 109, target: 71, can: '#00FFA3', fuse: true, prizes: true, guard: 48,
     walls: [[13, 21, 5, 6, 'window', null, 'smoke', [3.6, 2.6]],
             [23, 35, 5, 6, 'window', null, 'spare', [2.4, 2.8]]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 12 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 11 }] },
-  { name: 'Wet Pipe', art: 110, target: 83, can: '#00EAFF', fuse: true, prizes: true, guard: 48,
+  { name: 'Wet Pipe', art: 110, target: 73, can: '#00EAFF', fuse: true, prizes: true, guard: 48,
     walls: [[7, 2, 2, 13, 'drain', null, 'patch'],
             [31, 41, 2, 13, 'drain', null, 'spare'],
             [7, 41, 2, 13, 'drain', null, 'smoke'],
@@ -1692,14 +1845,14 @@ const LEVELS = [
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'dog', edge: 'bottom', at: 0.4, spd: 11 },
            { t: 'light', t0: 0.43, spd: 9, width: 1.5 }] },
-  { name: 'Long Rail', art: 111, target: 83, can: '#9D5CFF', fuse: true, prizes: true, guard: 48,
+  { name: 'Long Rail', art: 111, target: 72, can: '#9D5CFF', fuse: true, prizes: true, guard: 48,
     walls: [[9, 14, 2, 13, 'drain', null, 'smoke', [3.2, 2.2]],
             [19, 26, 2, 13, 'drain', null, 'patch', [2.6, 3]],
             [29, 18, 2, 13, 'drain', null, 'roller', [3.8, 2.4]]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'dog', edge: 'left', at: 0.4, spd: 11 },
            { t: 'light', t0: 0.56, spd: 9, width: 1.5 }] },
-  { name: 'Dry Yard', art: 112, target: 83, can: '#B6FF3C', fuse: true, prizes: true, guard: 48,
+  { name: 'Dry Yard', art: 112, target: 72, can: '#B6FF3C', fuse: true, prizes: true, guard: 48,
     walls: [[7, 2, 2, 13, 'drain', null, 'roller'],
             [31, 41, 2, 13, 'drain', null, 'roller'],
             [7, 41, 2, 13, 'drain', null, 'spare'],
@@ -1708,7 +1861,7 @@ const LEVELS = [
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 12 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 11 }] },
-  { name: 'Gantry', art: 36, target: 83, can: '#00EAFF', shape: 'tee', fuse: true,
+  { name: 'Gantry', art: 36, target: 71, can: '#00EAFF', shape: 'tee', fuse: true,
     prizes: true, guard: 42,
     walls: [[8, 5, 2, 14, 'drain', null, 'patch'], [30, 5, 2, 14, 'drain', null, 'smoke']],
     pickups: [{ fx: 0.50, fy: 0.52, kind: 'patch' }],
@@ -1716,30 +1869,30 @@ const LEVELS = [
            { t: 'drone', fx: 0.78, fy: 0.16, dir: [-1, 1], spd: 13 },
            { t: 'dog', edge: 'bottom', at: 0.50, spd: 12 }] },
   /* 265  ARRIVES: speed. */
-  { name: 'Green Span', art: 114, target: 83, can: '#00FFA3', fuse: true, prizes: true, guard: 48,
+  { name: 'Green Span', art: 114, target: 72, can: '#00FFA3', fuse: true, prizes: true, guard: 48,
     walls: [[7, 2, 2, 17, 'drain', null, 'speed'],
             [31, 37, 2, 17, 'drain', null, 'speed']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'tack', fx: 0.66, fy: 0.36, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.34, fy: 0.66, dir: [1, 1], spd: 0 }],
     pickups: [{ fx: 0.50, fy: 0.69, kind: 'speed' }] },
-  { name: 'Brick Back', art: 115, target: 84, can: '#00EAFF', fuse: true, prizes: true, guard: 48,
+  { name: 'Brick Back', art: 115, target: 72, can: '#00EAFF', fuse: true, prizes: true, guard: 48,
     walls: [[9, 16, 7, 9, 'window', null, 'smoke'],
             [24, 31, 7, 9, 'window', null, 'speed']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'dog', edge: 'left', at: 0.4, spd: 11 },
            { t: 'light', t0: 0.56, spd: 9, width: 1.5 }] },
-  { name: 'Wet Lane', art: 116, target: 84, can: '#9D5CFF', fuse: true, prizes: true, guard: 48,
+  { name: 'Wet Lane', art: 116, target: 73, can: '#9D5CFF', fuse: true, prizes: true, guard: 48,
     walls: [[17, 25, 6, 6, 'ac', null, 'speed'],
             [17, 11, 6, 5, 'window', null, 'spare', [2.8, 2.6]]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 12 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 12 }] },
-  { name: 'Thin Signal', art: 117, target: 84, can: '#B6FF3C', fuse: true, prizes: true, guard: 48,
+  { name: 'Thin Signal', art: 117, target: 72, can: '#B6FF3C', fuse: true, prizes: true, guard: 48,
     walls: [[17, 25, 6, 6, 'ac', null, 'roller']],
     crew: [{ t: 'hauler', fx: 0.8, fy: 0.5, dir: [1, 1], spd: 7 },
            { t: 'hauler', fx: 0.24, fy: 0.72, dir: [1, 1], spd: 7 }],
     pickups: [{ fx: 0.50, fy: 0.52, kind: 'spare' }] },
-  { name: 'Blind Trace', art: 118, target: 84, can: '#4D7CFF', fuse: true, prizes: true, guard: 48,
+  { name: 'Blind Trace', art: 118, target: 73, can: '#4D7CFF', fuse: true, prizes: true, guard: 48,
     walls: [[12, 17, 5, 6, 'window', null, 'roller'],
             [23, 17, 5, 6, 'window', null, 'speed'],
             [12, 33, 5, 6, 'window', null, 'spare'],
@@ -1748,7 +1901,7 @@ const LEVELS = [
            { t: 'tack', fx: 0.72, fy: 0.5, dir: [1, 1], spd: 0 },
            { t: 'dog', edge: 'bottom', at: 0.5, spd: 12 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 13 }] },
-  { name: 'White Ladder', art: 119, target: 84, can: '#00FFA3', fuse: true, prizes: true, guard: 47,
+  { name: 'White Ladder', art: 119, target: 72, can: '#00FFA3', fuse: true, prizes: true, guard: 47,
     walls: [[7, 2, 2, 13, 'drain', null, 'patch'],
             [31, 41, 2, 13, 'drain', null, 'speed'],
             [7, 41, 2, 13, 'drain', null, 'smoke'],
@@ -1757,7 +1910,7 @@ const LEVELS = [
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'dog', edge: 'left', at: 0.4, spd: 12 },
            { t: 'light', t0: 0.56, spd: 10, width: 1.5 }] },
-  { name: 'Deep Run', art: 120, target: 84, can: '#00EAFF', fuse: true, prizes: true, guard: 47,
+  { name: 'Deep Run', art: 120, target: 72, can: '#00EAFF', fuse: true, prizes: true, guard: 47,
     walls: [[7, 2, 2, 13, 'drain', null, 'patch'],
             [31, 41, 2, 13, 'drain', null, 'smoke'],
             [7, 41, 2, 13, 'drain', null, 'speed'],
@@ -1765,12 +1918,12 @@ const LEVELS = [
             [17, 25, 6, 6, 'ac', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'dog', edge: 'right', at: 0.35, spd: 12 }] },
-  { name: 'Grey Front', art: 121, target: 84, can: '#9D5CFF', fuse: true, prizes: true, guard: 47,
+  { name: 'Grey Front', art: 121, target: 73, can: '#9D5CFF', fuse: true, prizes: true, guard: 47,
     walls: [[13, 21, 5, 6, 'window', null, 'spare', [3.6, 2.6]],
             [23, 35, 5, 6, 'window', null, 'roller', [2.4, 2.8]]],
     crew: [{ t: 'hauler', fx: 0.24, fy: 0.72, dir: [1, 1], spd: 8 },
            { t: 'dog', edge: 'top', at: 0.4, spd: 12 }] },
-  { name: 'Paper Break', art: 122, target: 84, can: '#B6FF3C', fuse: true, prizes: true, guard: 47,
+  { name: 'Paper Break', art: 122, target: 74, can: '#B6FF3C', fuse: true, prizes: true, guard: 47,
     walls: [[7, 2, 2, 13, 'drain', null, 'roller'],
             [31, 41, 2, 13, 'drain', null, 'roller'],
             [7, 41, 2, 13, 'drain', null, 'spare'],
@@ -1780,55 +1933,55 @@ const LEVELS = [
            { t: 'tack', fx: 0.66, fy: 0.66, dir: [1, 1], spd: 0 },
            { t: 'dog', edge: 'bottom', at: 0.5, spd: 12 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 13 }] },
-  { name: 'Quiet Wall', art: 123, target: 84, can: '#4D7CFF', fuse: true, prizes: true, guard: 47,
+  { name: 'Quiet Wall', art: 123, target: 72, can: '#4D7CFF', fuse: true, prizes: true, guard: 47,
     walls: [[17, 25, 6, 6, 'ac', null, 'roller']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'light', t0: 0.7, spd: 11, width: 1.5 }] },
-  { name: 'Blind Corner', art: 37, target: 84, can: '#B6FF3C', shape: 'ell', fuse: true,
+  { name: 'Blind Corner', art: 37, target: 72, can: '#B6FF3C', shape: 'ell', fuse: true,
     prizes: true, guard: 42,
     walls: [[16, 30, 6, 7, 'ac', null, 'patch']],
     crew: [{ t: 'drone', fx: 0.22, fy: 0.28, dir: [1, 1], spd: 13 },
            { t: 'drone', fx: 0.58, fy: 0.74, dir: [-1, -1], spd: 13 },
            { t: 'dog', edge: 'left', at: 0.40, spd: 12 },
            { t: 'light', t0: 0.30, spd: 10, width: 1.6 }] },
-  { name: 'Loud Lot', art: 125, target: 84, can: '#00EAFF', shape: 'circle', fuse: true, prizes: true, guard: 47,
+  { name: 'Loud Lot', art: 125, target: 73, can: '#00EAFF', shape: 'circle', fuse: true, prizes: true, guard: 47,
     walls: [[7, 2, 2, 17, 'drain', null, 'roller'],
             [31, 37, 2, 17, 'drain', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'tack', fx: 0.5, fy: 0.28, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.5, fy: 0.72, dir: [1, 1], spd: 0 }],
     pickups: [{ fx: 0.50, fy: 0.36, kind: 'roller' }] },
-  { name: 'Short Face', art: 126, target: 84, can: '#9D5CFF', fuse: true, guard: 47,
+  { name: 'Short Face', art: 126, target: 73, can: '#9D5CFF', fuse: true, guard: 47,
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 13 },
            { t: 'dog', edge: 'bottom', at: 0.5, spd: 12 },
            { t: 'light', t0: 0.4, spd: 10, width: 1.6 }] },
-  { name: 'Far Shed', art: 127, target: 84, can: '#B6FF3C', shape: 'tee', fuse: true, prizes: true, guard: 47,
+  { name: 'Far Shed', art: 127, target: 72, can: '#B6FF3C', shape: 'tee', fuse: true, prizes: true, guard: 47,
     walls: [[13, 21, 5, 6, 'window', null, 'roller', [3.6, 2.6]],
             [23, 35, 5, 6, 'window', null, 'smoke', [2.4, 2.8]]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'tack', fx: 0.28, fy: 0.5, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.72, fy: 0.5, dir: [1, 1], spd: 0 }] },
-  { name: 'Black Run', art: 128, target: 84, can: '#4D7CFF', fuse: true, prizes: true, guard: 47,
+  { name: 'Black Run', art: 128, target: 73, can: '#4D7CFF', fuse: true, prizes: true, guard: 47,
     walls: [[17, 13, 5, 6, 'ac', null, 'speed'],
             [18, 37, 5, 6, 'ac', null, 'patch']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'tack', fx: 0.72, fy: 0.5, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.34, fy: 0.36, dir: [1, 1], spd: 0 }] },
-  { name: 'Clean Break', art: 129, target: 84, can: '#00FFA3', fuse: true, prizes: true, guard: 47,
+  { name: 'Clean Break', art: 129, target: 72, can: '#00FFA3', fuse: true, prizes: true, guard: 47,
     walls: [[13, 21, 5, 6, 'window', null, 'roller', [3.6, 2.6]],
             [23, 35, 5, 6, 'window', null, 'roller', [2.4, 2.8]]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'tack', fx: 0.34, fy: 0.36, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.66, fy: 0.36, dir: [1, 1], spd: 0 }] },
-  { name: 'Last Rail', art: 130, target: 84, can: '#00EAFF', fuse: true, prizes: true, guard: 46,
+  { name: 'Last Rail', art: 130, target: 72, can: '#00EAFF', fuse: true, prizes: true, guard: 46,
     walls: [[13, 21, 5, 6, 'window', null, 'speed', [3.6, 2.6]],
             [23, 35, 5, 6, 'window', null, 'roller', [2.4, 2.8]]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'dog', edge: 'bottom', at: 0.4, spd: 12 },
            { t: 'light', t0: 0.43, spd: 10, width: 1.5 }],
     pickups: [{ fx: 0.50, fy: 0.38, kind: 'smoke' }] },
-  { name: 'Gold Shed', art: 131, target: 84, can: '#9D5CFF', fuse: true, prizes: true, guard: 46,
+  { name: 'Gold Shed', art: 131, target: 74, can: '#9D5CFF', fuse: true, prizes: true, guard: 46,
     walls: [[12, 17, 5, 6, 'window', null, 'patch'],
             [23, 17, 5, 6, 'window', null, 'patch'],
             [12, 33, 5, 6, 'window', null, 'smoke'],
@@ -1836,15 +1989,15 @@ const LEVELS = [
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'tack', fx: 0.34, fy: 0.66, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.66, fy: 0.66, dir: [1, 1], spd: 0 }] },
-  { name: 'Cold Floor', art: 132, target: 84, can: '#B6FF3C', fuse: true, guard: 46,
+  { name: 'Cold Floor', art: 132, target: 72, can: '#B6FF3C', fuse: true, guard: 46,
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'dog', edge: 'right', at: 0.35, spd: 12 }] },
-  { name: 'Dead Run', art: 133, target: 84, can: '#4D7CFF', fuse: true, prizes: true, guard: 46,
+  { name: 'Dead Run', art: 133, target: 71, can: '#4D7CFF', fuse: true, prizes: true, guard: 46,
     walls: [[13, 21, 5, 6, 'window', null, 'smoke', [3.6, 2.6]],
             [23, 35, 5, 6, 'window', null, 'speed', [2.4, 2.8]]],
     crew: [{ t: 'dog', edge: 'top', at: 0.3, spd: 13 },
            { t: 'dog', edge: 'bottom', at: 0.7, ccw: true, spd: 13 }] },
-  { name: 'Last Beacon', art: 134, target: 84, can: '#00FFA3', fuse: true, prizes: true, guard: 46,
+  { name: 'Last Beacon', art: 134, target: 73, can: '#00FFA3', fuse: true, prizes: true, guard: 46,
     walls: [[8, 10, 2, 15, 'drain', null, 'smoke'],
             [14, 28, 2, 15, 'drain', null, 'patch'],
             [25, 12, 2, 15, 'drain', null, 'spare'],
@@ -1853,7 +2006,7 @@ const LEVELS = [
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 13 },
            { t: 'dog', edge: 'bottom', at: 0.5, spd: 12 },
            { t: 'light', t0: 0.4, spd: 10, width: 1.6 }] },
-  { name: 'New Bay', art: 135, target: 84, can: '#00EAFF', fuse: true, prizes: true, guard: 46,
+  { name: 'New Bay', art: 135, target: 71, can: '#00EAFF', fuse: true, prizes: true, guard: 46,
     walls: [[8, 2, 2, 16, 'drain', null, 'roller'],
             [2, 44, 10, 3, 'scaffold', 55]],
     crew: [{ t: 'tack', fx: 0.28, fy: 0.5, dir: [1, 1], spd: 0 },
@@ -1861,7 +2014,7 @@ const LEVELS = [
            { t: 'dog', edge: 'left', at: 0.5, spd: 12 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 13 }],
     pickups: [{ fx: 0.50, fy: 0.57, kind: 'spare' }] },
-  { name: 'Dead Ramp', art: 136, target: 84, can: '#9D5CFF', shape: 'skyline', fuse: true, prizes: true, guard: 46,
+  { name: 'Dead Ramp', art: 136, target: 72, can: '#9D5CFF', shape: 'skyline', fuse: true, prizes: true, guard: 46,
     walls: [[9, 14, 2, 13, 'drain', null, 'patch', [3.2, 2.2]],
             [19, 26, 2, 13, 'drain', null, 'spare', [2.6, 3]],
             [29, 18, 2, 13, 'drain', null, 'smoke', [3.8, 2.4]]],
@@ -1869,7 +2022,7 @@ const LEVELS = [
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 13 },
            { t: 'light', t0: 0.49, spd: 11, width: 1.6 }],
     pickups: [{ fx: 0.50, fy: 0.36, kind: 'roller' }] },
-  { name: 'Last Ash', art: 137, target: 84, can: '#B6FF3C', fuse: true, prizes: true, guard: 46,
+  { name: 'Last Ash', art: 137, target: 72, can: '#B6FF3C', fuse: true, prizes: true, guard: 46,
     walls: [[12, 17, 5, 6, 'window', null, 'smoke'],
             [23, 17, 5, 6, 'window', null, 'spare'],
             [12, 33, 5, 6, 'window', null, 'roller'],
@@ -1877,18 +2030,18 @@ const LEVELS = [
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 13 },
            { t: 'light', t0: 0.61, spd: 11, width: 1.6 }] },
-  { name: 'The Standpipe', art: 138, target: 84, can: '#4D7CFF', fuse: true, prizes: true, guard: 46,
+  { name: 'The Standpipe', art: 138, target: 73, can: '#4D7CFF', fuse: true, prizes: true, guard: 46,
     walls: [[9, 14, 2, 13, 'drain', null, 'smoke', [3.2, 2.2]],
             [19, 26, 2, 13, 'drain', null, 'speed', [2.6, 3]],
             [29, 18, 2, 13, 'drain', null, 'patch', [3.8, 2.4]]],
     crew: [{ t: 'hauler', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 8 },
            { t: 'dog', edge: 'bottom', at: 0.4, spd: 12 }] },
-  { name: 'Red Edge', art: 139, target: 84, can: '#00FFA3', fuse: true, prizes: true, guard: 46,
+  { name: 'Red Edge', art: 139, target: 74, can: '#00FFA3', fuse: true, prizes: true, guard: 46,
     walls: [[17, 25, 6, 6, 'ac', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'tack', fx: 0.34, fy: 0.66, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.66, fy: 0.66, dir: [1, 1], spd: 0 }] },
-  { name: 'Brick Reach', art: 140, target: 84, can: '#00EAFF', fuse: true, prizes: true, guard: 46,
+  { name: 'Brick Reach', art: 140, target: 73, can: '#00EAFF', fuse: true, prizes: true, guard: 46,
     walls: [[2, 11, 9, 3, 'pipe', null, 'patch'],
             [29, 21, 9, 3, 'pipe', null, 'speed'],
             [2, 33, 9, 3, 'pipe', null, 'smoke'],
@@ -1896,31 +2049,31 @@ const LEVELS = [
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'tack', fx: 0.66, fy: 0.66, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.5, fy: 0.28, dir: [1, 1], spd: 0 }] },
-  { name: 'Early Back', art: 141, target: 85, can: '#9D5CFF', fuse: true, prizes: true, guard: 45,
+  { name: 'Early Back', art: 141, target: 73, can: '#9D5CFF', fuse: true, prizes: true, guard: 45,
     walls: [[9, 16, 7, 9, 'window', null, 'spare'],
             [24, 31, 7, 9, 'window', null, 'speed']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'tack', fx: 0.5, fy: 0.28, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.5, fy: 0.72, dir: [1, 1], spd: 0 }] },
-  { name: 'Wide Wall', art: 142, target: 85, can: '#B6FF3C', fuse: true, prizes: true, guard: 45,
+  { name: 'Wide Wall', art: 142, target: 72, can: '#B6FF3C', fuse: true, prizes: true, guard: 45,
     walls: [[9, 14, 2, 13, 'drain', null, 'speed', [3.2, 2.2]],
             [19, 26, 2, 13, 'drain', null, 'smoke', [2.6, 3]],
             [29, 18, 2, 13, 'drain', null, 'spare', [3.8, 2.4]]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'dog', edge: 'bottom', at: 0.4, spd: 12 },
            { t: 'light', t0: 0.43, spd: 10, width: 1.5 }] },
-  { name: 'Far Duct', art: 143, target: 85, can: '#4D7CFF', fuse: true, prizes: true, guard: 45,
+  { name: 'Far Duct', art: 143, target: 73, can: '#4D7CFF', fuse: true, prizes: true, guard: 45,
     walls: [[13, 8, 2, 26, 'drain', null, 'speed']],
     crew: [{ t: 'drone', fx: 0.5, fy: 0.18, dir: [1, 1], spd: 13, main: true },
            { t: 'drone', fx: 0.5, fy: 0.8, dir: [-1, -1], spd: 13, main: true }],
     pickups: [{ fx: 0.50, fy: 0.34, kind: 'roller' }] },
-  { name: 'Tin Crack', art: 144, target: 85, can: '#00FFA3', shape: 'circle', fuse: true, prizes: true, guard: 45,
+  { name: 'Tin Crack', art: 144, target: 74, can: '#00FFA3', shape: 'circle', fuse: true, prizes: true, guard: 45,
     walls: [[7, 2, 2, 17, 'drain', null, 'smoke'],
             [31, 37, 2, 17, 'drain', null, 'speed']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 13 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 12 }] },
-  { name: 'Quiet Watch', art: 145, target: 85, can: '#00EAFF', fuse: true, prizes: true, guard: 45,
+  { name: 'Quiet Watch', art: 145, target: 73, can: '#00EAFF', fuse: true, prizes: true, guard: 45,
     walls: [[7, 2, 2, 13, 'drain', null, 'patch'],
             [31, 41, 2, 13, 'drain', null, 'roller'],
             [7, 41, 2, 13, 'drain', null, 'speed'],
@@ -1929,27 +2082,27 @@ const LEVELS = [
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'tack', fx: 0.34, fy: 0.36, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.66, fy: 0.36, dir: [1, 1], spd: 0 }] },
-  { name: 'Copper Pass', art: 146, target: 85, can: '#9D5CFF', fuse: true, prizes: true, guard: 45,
+  { name: 'Copper Pass', art: 146, target: 73, can: '#9D5CFF', fuse: true, prizes: true, guard: 45,
     walls: [[8, 6, 2, 15, 'drain', null, 'roller'],
             [30, 6, 2, 15, 'drain', null, 'spare'],
             [2, 30, 12, 3, 'scaffold']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 13 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 12 }] },
-  { name: 'Tar Paper', art: 147, target: 85, can: '#B6FF3C', fuse: true, prizes: true, guard: 45,
+  { name: 'Tar Paper', art: 147, target: 72, can: '#B6FF3C', fuse: true, prizes: true, guard: 45,
     walls: [[9, 14, 2, 13, 'drain', null, 'roller', [3.2, 2.2]],
             [19, 26, 2, 13, 'drain', null, 'smoke', [2.6, 3]],
             [29, 18, 2, 13, 'drain', null, 'speed', [3.8, 2.4]]],
     crew: [{ t: 'hauler', fx: 0.7, fy: 0.7, dir: [1, -1], spd: 8 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 13 }] },
-  { name: 'First Fall', art: 148, target: 85, can: '#4D7CFF', fuse: true, prizes: true, guard: 45,
+  { name: 'First Fall', art: 148, target: 72, can: '#4D7CFF', fuse: true, prizes: true, guard: 45,
     walls: [[17, 25, 6, 6, 'ac', null, 'speed']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'dog', edge: 'right', at: 0.4, spd: 12 },
            { t: 'light', t0: 0.69, spd: 10, width: 1.5 }],
     pickups: [{ fx: 0.50, fy: 0.69, kind: 'smoke' }] },
   /* 300  Chapter 6's warden, tier 6. */
-  { name: 'Copper Hold', art: 149, target: 85, can: '#00FFA3', fuse: true, prizes: true, guard: 45, bossTier: 6,
+  { name: 'Copper Hold', art: 149, target: 72, can: '#00FFA3', fuse: true, prizes: true, guard: 45, bossTier: 6,
     walls: [[7, 2, 2, 15, 'drain', null, 'roller'],
             [31, 39, 2, 15, 'drain', null, 'speed']],
     crew: [{ t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 10, boss: true },
@@ -1959,91 +2112,91 @@ const LEVELS = [
   /* ════ CHAPTER 7 · HEAVY TRAFFIC · 301–350 ════
      Bodies that occupy rather than chase, and points you cannot go near.
      Boards between arrivals are practice: they reach only for rules already taught. */
-  { name: 'Early Wall', art: 0, target: 85, can: '#00EAFF', fuse: true, prizes: true, guard: 45,
+  { name: 'Early Wall', art: 0, target: 72, can: '#00EAFF', fuse: true, prizes: true, guard: 45,
     walls: [[17, 25, 6, 6, 'ac', null, 'speed']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 13 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 12 }] },
-  { name: 'Grey Hold', art: 1, target: 85, can: '#9D5CFF', fuse: true, guard: 45,
+  { name: 'Grey Hold', art: 1, target: 72, can: '#9D5CFF', fuse: true, guard: 45,
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'dog', edge: 'left', at: 0.4, spd: 12 },
            { t: 'light', t0: 0.56, spd: 10, width: 1.5 }] },
-  { name: 'Dry Stair', art: 2, target: 85, can: '#B6FF3C', fuse: true, prizes: true, guard: 44,
+  { name: 'Dry Stair', art: 2, target: 72, can: '#B6FF3C', fuse: true, prizes: true, guard: 44,
     walls: [[8, 6, 2, 15, 'drain', null, 'spare'],
             [30, 6, 2, 15, 'drain', null, 'roller'],
             [2, 30, 12, 3, 'scaffold']],
     crew: [{ t: 'hauler', fx: 0.2, fy: 0.5, dir: [-1, 1], spd: 8 },
            { t: 'dog', edge: 'right', at: 0.4, spd: 12 }] },
   /* 304  ARRIVES: wasp. */
-  { name: 'New Ledge', art: 3, target: 85, can: '#4D7CFF', fuse: true, prizes: true, guard: 44,
+  { name: 'New Ledge', art: 3, target: 73, can: '#4D7CFF', fuse: true, prizes: true, guard: 44,
     walls: [[17, 25, 6, 6, 'ac', null, 'roller']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'wasp', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 19 }],
     pickups: [{ fx: 0.50, fy: 0.62, kind: 'smoke' }] },
-  { name: 'The Yard', art: 38, target: 85, can: '#9D5CFF', fuse: true, prizes: true, guard: 40,
+  { name: 'The Yard', art: 38, target: 73, can: '#9D5CFF', fuse: true, prizes: true, guard: 40,
     walls: [[7, 2, 2, 13, 'drain', null, 'patch'], [31, 41, 2, 13, 'drain', null, 'patch'],
             [7, 41, 2, 13, 'drain', null, 'smoke'], [31, 2, 2, 13, 'drain', null, 'smoke'],
             [17, 25, 6, 6, 'ac', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.30, fy: 0.30, dir: [1, 1], spd: 13 },
            { t: 'drone', fx: 0.70, fy: 0.70, dir: [-1, -1], spd: 13 },
            { t: 'dog', edge: 'top', at: 0.30, spd: 12 }] },
-  { name: 'Long Beacon', art: 5, target: 85, can: '#00EAFF', fuse: true, prizes: true, guard: 44,
+  { name: 'Long Beacon', art: 5, target: 73, can: '#00EAFF', fuse: true, prizes: true, guard: 44,
     walls: [[17, 25, 6, 6, 'ac', null, 'roller'],
             [17, 11, 6, 5, 'window', null, 'roller', [2.8, 2.6]]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 13 },
            { t: 'dog', edge: 'left', at: 0.5, spd: 12 },
            { t: 'light', t0: 0.52, spd: 10, width: 1.6 }] },
-  { name: 'Green Reach', art: 6, target: 85, can: '#9D5CFF', fuse: true, prizes: true, guard: 44,
+  { name: 'Green Reach', art: 6, target: 72, can: '#9D5CFF', fuse: true, prizes: true, guard: 44,
     walls: [[7, 2, 2, 17, 'drain', null, 'patch'],
             [31, 37, 2, 17, 'drain', null, 'patch']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 13 },
            { t: 'light', t0: 0.49, spd: 11, width: 1.6 }] },
-  { name: 'Gold Court', art: 7, target: 85, can: '#B6FF3C', fuse: true, prizes: true, guard: 44,
+  { name: 'Gold Court', art: 7, target: 74, can: '#B6FF3C', fuse: true, prizes: true, guard: 44,
     walls: [[8, 2, 2, 16, 'drain', null, 'smoke'],
             [2, 44, 10, 3, 'scaffold', 59]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'wasp', fx: 0.5, fy: 0.8, dir: [-1, -1], spd: 19 }] },
-  { name: 'Early Lamp', art: 8, target: 85, can: '#4D7CFF', fuse: true, prizes: true, guard: 44,
+  { name: 'Early Lamp', art: 8, target: 72, can: '#4D7CFF', fuse: true, prizes: true, guard: 44,
     walls: [[9, 16, 7, 9, 'window', null, 'spare'],
             [24, 31, 7, 9, 'window', null, 'spare']],
     crew: [{ t: 'wasp', fx: 0.2, fy: 0.5, dir: [1, -1], spd: 19 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 13 },
            { t: 'light', t0: 0.42, spd: 10, width: 1.6 }] },
-  { name: 'Far Lot', art: 9, target: 85, can: '#00FFA3', fuse: true, prizes: true, guard: 44,
+  { name: 'Far Lot', art: 9, target: 74, can: '#00FFA3', fuse: true, prizes: true, guard: 44,
     walls: [[13, 21, 5, 6, 'window', null, 'patch', [3.6, 2.6]],
             [23, 35, 5, 6, 'window', null, 'spare', [2.4, 2.8]]],
     crew: [{ t: 'wasp', fx: 0.8, fy: 0.5, dir: [-1, 1], spd: 19 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 13 },
            { t: 'light', t0: 0.54, spd: 10, width: 1.6 }] },
-  { name: 'Copper Ladder', art: 10, target: 85, can: '#00EAFF', fuse: true, prizes: true, guard: 44,
+  { name: 'Copper Ladder', art: 10, target: 73, can: '#00EAFF', fuse: true, prizes: true, guard: 44,
     walls: [[17, 25, 6, 6, 'ac', null, 'roller'],
             [17, 11, 6, 5, 'window', null, 'patch', [2.8, 2.6]]],
     crew: [{ t: 'hauler', fx: 0.5, fy: 0.8, dir: [-1, 1], spd: 8 },
            { t: 'wasp', fx: 0.3, fy: 0.24, dir: [-1, -1], spd: 19 },
            { t: 'tack', fx: 0.72, fy: 0.5, dir: [1, 1], spd: 0 }] },
-  { name: 'Deep Round', art: 11, target: 85, can: '#9D5CFF', shape: 'skyline', fuse: true, prizes: true, guard: 44,
+  { name: 'Deep Round', art: 11, target: 74, can: '#9D5CFF', shape: 'skyline', fuse: true, prizes: true, guard: 44,
     walls: [[17, 25, 6, 6, 'ac', null, 'speed']],
     crew: [{ t: 'hauler', fx: 0.2, fy: 0.5, dir: [1, 1], spd: 8 },
            { t: 'wasp', fx: 0.7, fy: 0.7, dir: [1, -1], spd: 19 },
            { t: 'tack', fx: 0.34, fy: 0.36, dir: [1, 1], spd: 0 }] },
-  { name: 'Blind Lane', art: 12, target: 85, can: '#B6FF3C', fuse: true, prizes: true, guard: 44,
+  { name: 'Blind Lane', art: 12, target: 73, can: '#B6FF3C', fuse: true, prizes: true, guard: 44,
     walls: [[13, 8, 2, 26, 'drain', null, 'roller']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'dog', edge: 'bottom', at: 0.35, spd: 12 }] },
-  { name: 'Gold Dock', art: 13, target: 85, can: '#4D7CFF', fuse: true, prizes: true, guard: 44,
+  { name: 'Gold Dock', art: 13, target: 72, can: '#4D7CFF', fuse: true, prizes: true, guard: 44,
     walls: [[7, 2, 2, 17, 'drain', null, 'patch'],
             [31, 37, 2, 17, 'drain', null, 'roller']],
     crew: [{ t: 'hauler', fx: 0.5, fy: 0.46, dir: [1, -1], spd: 8 },
            { t: 'wasp', fx: 0.76, fy: 0.26, dir: [1, 1], spd: 19 },
            { t: 'tack', fx: 0.34, fy: 0.66, dir: [1, 1], spd: 0 }] },
-  { name: 'Far Ash', art: 14, target: 85, can: '#00FFA3', fuse: true, prizes: true, guard: 43,
+  { name: 'Far Ash', art: 14, target: 74, can: '#00FFA3', fuse: true, prizes: true, guard: 43,
     walls: [[13, 8, 2, 26, 'drain', null, 'patch']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 13 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 12 }] },
-  { name: 'First Hollow', art: 15, target: 85, can: '#00EAFF', fuse: true, prizes: true, guard: 43,
+  { name: 'First Hollow', art: 15, target: 73, can: '#00EAFF', fuse: true, prizes: true, guard: 43,
     walls: [[8, 6, 2, 15, 'drain', null, 'spare'],
             [30, 6, 2, 15, 'drain', null, 'speed'],
             [2, 30, 12, 3, 'scaffold']],
@@ -2051,44 +2204,44 @@ const LEVELS = [
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 13 },
            { t: 'dog', edge: 'top', at: 0.5, spd: 12 },
            { t: 'light', t0: 0.28, spd: 10, width: 1.6 }] },
-  { name: 'Deep Line', art: 16, target: 85, can: '#9D5CFF', shape: 'arch', fuse: true, prizes: true, guard: 43,
+  { name: 'Deep Line', art: 16, target: 72, can: '#9D5CFF', shape: 'arch', fuse: true, prizes: true, guard: 43,
     walls: [[7, 2, 2, 17, 'drain', null, 'spare'],
             [31, 37, 2, 17, 'drain', null, 'spare']],
     crew: [{ t: 'hauler', fx: 0.24, fy: 0.72, dir: [-1, -1], spd: 8 },
            { t: 'wasp', fx: 0.2, fy: 0.5, dir: [-1, 1], spd: 19 },
            { t: 'tack', fx: 0.5, fy: 0.72, dir: [1, 1], spd: 0 }] },
-  { name: 'Two Moons', art: 39, target: 85, can: '#4D7CFF', shape: 'circle', fuse: true,
+  { name: 'Two Moons', art: 39, target: 72, can: '#4D7CFF', shape: 'circle', fuse: true,
     prizes: true, guard: 38,
     walls: [[11, 16, 2, 12, 'drain', null, 'patch'], [27, 28, 2, 12, 'drain', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.30, fy: 0.28, dir: [1, 1], spd: 13 },
            { t: 'drone', fx: 0.70, fy: 0.70, dir: [-1, -1], spd: 13 },
            { t: 'dog', edge: 'bottom', at: 0.50, spd: 12 },
            { t: 'light', t0: 0.36, spd: 11, width: 1.6 }] },
-  { name: 'Glass Rail', art: 18, target: 86, can: '#4D7CFF', shape: 'skyline', fuse: true, prizes: true, guard: 43,
+  { name: 'Glass Rail', art: 18, target: 72, can: '#4D7CFF', shape: 'skyline', fuse: true, prizes: true, guard: 43,
     walls: [[2, 11, 9, 3, 'pipe', null, 'speed'],
             [29, 21, 9, 3, 'pipe', null, 'speed'],
             [2, 33, 9, 3, 'pipe', null, 'patch'],
             [29, 43, 9, 3, 'pipe', null, 'speed']],
     crew: [{ t: 'wasp', fx: 0.8, fy: 0.5, dir: [1, 1], spd: 19 },
            { t: 'wasp', fx: 0.3, fy: 0.24, dir: [1, -1], spd: 19 }] },
-  { name: 'Loud Trace', art: 19, target: 86, can: '#00FFA3', fuse: true, prizes: true, guard: 43,
+  { name: 'Loud Trace', art: 19, target: 72, can: '#00FFA3', fuse: true, prizes: true, guard: 43,
     walls: [[9, 14, 2, 13, 'drain', null, 'smoke', [3.2, 2.2]],
             [19, 26, 2, 13, 'drain', null, 'patch', [2.6, 3]],
             [29, 18, 2, 13, 'drain', null, 'spare', [3.8, 2.4]]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'dog', edge: 'top', at: 0.4, spd: 12 },
            { t: 'light', t0: 0.3, spd: 10, width: 1.5 }] },
-  { name: 'High Drift', art: 20, target: 86, can: '#00EAFF', fuse: true, prizes: true, guard: 43,
+  { name: 'High Drift', art: 20, target: 74, can: '#00EAFF', fuse: true, prizes: true, guard: 43,
     walls: [[13, 21, 5, 6, 'window', null, 'smoke', [3.6, 2.6]],
             [23, 35, 5, 6, 'window', null, 'smoke', [2.4, 2.8]]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'wasp', fx: 0.3, fy: 0.24, dir: [1, -1], spd: 19 }] },
-  { name: 'Blind Joint', art: 21, target: 86, can: '#9D5CFF', shape: 'arch', fuse: true, guard: 43,
+  { name: 'Blind Joint', art: 21, target: 73, can: '#9D5CFF', shape: 'arch', fuse: true, guard: 43,
     crew: [{ t: 'wasp', fx: 0.7, fy: 0.7, dir: [-1, 1], spd: 19 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 13 },
            { t: 'light', t0: 0.54, spd: 10, width: 1.6 }],
     pickups: [{ fx: 0.50, fy: 0.47, kind: 'roller' }] },
-  { name: 'Gold Landing', art: 22, target: 86, can: '#B6FF3C', fuse: true, prizes: true, guard: 43,
+  { name: 'Gold Landing', art: 22, target: 74, can: '#B6FF3C', fuse: true, prizes: true, guard: 43,
     walls: [[9, 14, 2, 13, 'drain', null, 'roller', [3.2, 2.2]],
             [19, 26, 2, 13, 'drain', null, 'roller', [2.6, 3]],
             [29, 18, 2, 13, 'drain', null, 'smoke', [3.8, 2.4]]],
@@ -2096,18 +2249,18 @@ const LEVELS = [
            { t: 'tack', fx: 0.5, fy: 0.72, dir: [1, 1], spd: 0 },
            { t: 'dog', edge: 'right', at: 0.5, spd: 12 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 13 }] },
-  { name: 'Grey Pipe', art: 23, target: 86, can: '#4D7CFF', fuse: true, prizes: true, guard: 43,
+  { name: 'Grey Pipe', art: 23, target: 72, can: '#4D7CFF', fuse: true, prizes: true, guard: 43,
     walls: [[17, 25, 6, 6, 'ac', null, 'roller'],
             [17, 11, 6, 5, 'window', null, 'spare', [2.8, 2.6]]],
     crew: [{ t: 'drone', fx: 0.5, fy: 0.18, dir: [1, 1], spd: 13, main: true },
            { t: 'drone', fx: 0.5, fy: 0.8, dir: [-1, -1], spd: 13, main: true }] },
-  { name: 'Wet Back', art: 24, target: 86, can: '#00FFA3', fuse: true, prizes: true, guard: 43,
+  { name: 'Wet Back', art: 24, target: 73, can: '#00FFA3', fuse: true, prizes: true, guard: 43,
     walls: [[17, 13, 5, 6, 'ac', null, 'smoke'],
             [18, 37, 5, 6, 'ac', null, 'patch']],
     crew: [{ t: 'wasp', fx: 0.5, fy: 0.18, dir: [1, -1], spd: 19 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 13 },
            { t: 'light', t0: 0.42, spd: 10, width: 1.6 }] },
-  { name: 'Green Shed', art: 25, target: 86, can: '#00EAFF', fuse: true, prizes: true, guard: 42,
+  { name: 'Green Shed', art: 25, target: 72, can: '#00EAFF', fuse: true, prizes: true, guard: 42,
     walls: [[12, 17, 5, 6, 'window', null, 'patch'],
             [23, 17, 5, 6, 'window', null, 'spare'],
             [12, 33, 5, 6, 'window', null, 'spare'],
@@ -2116,7 +2269,7 @@ const LEVELS = [
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 13 },
            { t: 'light', t0: 0.54, spd: 10, width: 1.6 }],
     pickups: [{ fx: 0.50, fy: 0.36, kind: 'roller' }] },
-  { name: 'Black Shed', art: 26, target: 86, can: '#9D5CFF', fuse: true, prizes: true, guard: 42,
+  { name: 'Black Shed', art: 26, target: 73, can: '#9D5CFF', fuse: true, prizes: true, guard: 42,
     walls: [[12, 17, 5, 6, 'window', null, 'patch'],
             [23, 17, 5, 6, 'window', null, 'speed'],
             [12, 33, 5, 6, 'window', null, 'speed'],
@@ -2124,25 +2277,25 @@ const LEVELS = [
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 13 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 12 }] },
-  { name: 'Cold Lot', art: 27, target: 86, can: '#B6FF3C', shape: 'cross', fuse: true, prizes: true, guard: 42,
+  { name: 'Cold Lot', art: 27, target: 73, can: '#B6FF3C', shape: 'cross', fuse: true, prizes: true, guard: 42,
     walls: [[7, 2, 2, 17, 'drain', null, 'patch'],
             [31, 37, 2, 17, 'drain', null, 'patch']],
     crew: [{ t: 'dog', edge: 'top', at: 0.3, spd: 13 },
            { t: 'dog', edge: 'bottom', at: 0.7, ccw: true, spd: 13 }] },
-  { name: 'Black Ramp', art: 28, target: 86, can: '#4D7CFF', fuse: true, prizes: true, guard: 42,
+  { name: 'Black Ramp', art: 28, target: 74, can: '#4D7CFF', fuse: true, prizes: true, guard: 42,
     walls: [[9, 14, 2, 13, 'drain', null, 'smoke', [3.2, 2.2]],
             [19, 26, 2, 13, 'drain', null, 'roller', [2.6, 3]],
             [29, 18, 2, 13, 'drain', null, 'spare', [3.8, 2.4]]],
     crew: [{ t: 'hauler', fx: 0.5, fy: 0.8, dir: [-1, -1], spd: 8 },
            { t: 'wasp', fx: 0.3, fy: 0.24, dir: [-1, 1], spd: 19 },
            { t: 'tack', fx: 0.66, fy: 0.36, dir: [1, 1], spd: 0 }] },
-  { name: 'Late Crack', art: 29, target: 86, can: '#00FFA3', fuse: true, prizes: true, guard: 42,
+  { name: 'Late Crack', art: 29, target: 74, can: '#00FFA3', fuse: true, prizes: true, guard: 42,
     walls: [[17, 25, 6, 6, 'ac', null, 'patch']],
     crew: [{ t: 'tack', fx: 0.34, fy: 0.66, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.5, fy: 0.28, dir: [1, 1], spd: 0 },
            { t: 'dog', edge: 'left', at: 0.5, spd: 12 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 13 }] },
-  { name: 'The Turnstile', art: 30, target: 86, can: '#00EAFF', fuse: true, prizes: true, guard: 42,
+  { name: 'The Turnstile', art: 30, target: 73, can: '#00EAFF', fuse: true, prizes: true, guard: 42,
     walls: [[8, 2, 2, 16, 'drain', null, 'patch'],
             [2, 44, 10, 3, 'scaffold', 58]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
@@ -2150,31 +2303,31 @@ const LEVELS = [
            { t: 'tack', fx: 0.5, fy: 0.28, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.5, fy: 0.72, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.28, fy: 0.5, dir: [1, 1], spd: 0 }] },
-  { name: 'Quiet Front', art: 31, target: 86, can: '#9D5CFF', fuse: true, prizes: true, guard: 42,
+  { name: 'Quiet Front', art: 31, target: 74, can: '#9D5CFF', fuse: true, prizes: true, guard: 42,
     walls: [[13, 21, 5, 6, 'window', null, 'spare', [3.6, 2.6]],
             [23, 35, 5, 6, 'window', null, 'speed', [2.4, 2.8]]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'tack', fx: 0.5, fy: 0.28, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.5, fy: 0.72, dir: [1, 1], spd: 0 }] },
-  { name: 'First Front', art: 32, target: 86, can: '#B6FF3C', fuse: true, prizes: true, guard: 42,
+  { name: 'First Front', art: 32, target: 73, can: '#B6FF3C', fuse: true, prizes: true, guard: 42,
     walls: [[2, 11, 9, 3, 'pipe', null, 'smoke'],
             [29, 21, 9, 3, 'pipe', null, 'speed'],
             [2, 33, 9, 3, 'pipe', null, 'smoke'],
             [29, 43, 9, 3, 'pipe', null, 'smoke']],
     crew: [{ t: 'wasp', fx: 0.76, fy: 0.26, dir: [1, -1], spd: 19 },
            { t: 'wasp', fx: 0.5, fy: 0.8, dir: [1, 1], spd: 19 }] },
-  { name: 'Deep Bend', art: 33, target: 86, can: '#4D7CFF', shape: 'tee', fuse: true, prizes: true, guard: 42,
+  { name: 'Deep Bend', art: 33, target: 73, can: '#4D7CFF', shape: 'tee', fuse: true, prizes: true, guard: 42,
     walls: [[17, 13, 5, 6, 'ac', null, 'speed'],
             [18, 37, 5, 6, 'ac', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.7, fy: 0.7, dir: [1, -1], spd: 8 },
            { t: 'wasp', fx: 0.5, fy: 0.8, dir: [1, 1], spd: 19 },
            { t: 'tack', fx: 0.28, fy: 0.5, dir: [1, 1], spd: 0 }] },
-  { name: 'Grey Lantern', art: 34, target: 86, can: '#00FFA3', fuse: true, guard: 42,
+  { name: 'Grey Lantern', art: 34, target: 74, can: '#00FFA3', fuse: true, guard: 42,
     crew: [{ t: 'hauler', fx: 0.24, fy: 0.72, dir: [-1, 1], spd: 8 },
            { t: 'wasp', fx: 0.2, fy: 0.5, dir: [-1, -1], spd: 19 },
            { t: 'tack', fx: 0.72, fy: 0.5, dir: [1, 1], spd: 0 }],
     pickups: [{ fx: 0.50, fy: 0.43, kind: 'speed' }] },
-  { name: 'Old Gate', art: 35, target: 86, can: '#00EAFF', fuse: true, prizes: true, guard: 42,
+  { name: 'Old Gate', art: 35, target: 73, can: '#00EAFF', fuse: true, prizes: true, guard: 42,
     walls: [[2, 11, 9, 3, 'pipe', null, 'speed'],
             [29, 21, 9, 3, 'pipe', null, 'patch'],
             [2, 33, 9, 3, 'pipe', null, 'spare'],
@@ -2183,13 +2336,13 @@ const LEVELS = [
            { t: 'dog', edge: 'top', at: 0.4, spd: 12 },
            { t: 'light', t0: 0.3, spd: 10, width: 1.5 }],
     pickups: [{ fx: 0.50, fy: 0.66, kind: 'smoke' }] },
-  { name: 'Gold Drift', art: 36, target: 86, can: '#9D5CFF', fuse: true, prizes: true, guard: 41,
+  { name: 'Gold Drift', art: 36, target: 74, can: '#9D5CFF', fuse: true, prizes: true, guard: 41,
     walls: [[9, 16, 7, 9, 'window', null, 'smoke'],
             [24, 31, 7, 9, 'window', null, 'patch']],
     crew: [{ t: 'wasp', fx: 0.8, fy: 0.5, dir: [1, -1], spd: 19 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 13 },
            { t: 'light', t0: 0.42, spd: 10, width: 1.6 }] },
-  { name: 'Iron Signal', art: 37, target: 86, can: '#B6FF3C', fuse: true, prizes: true, guard: 41,
+  { name: 'Iron Signal', art: 37, target: 72, can: '#B6FF3C', fuse: true, prizes: true, guard: 41,
     walls: [[2, 11, 9, 3, 'pipe', null, 'roller'],
             [29, 21, 9, 3, 'pipe', null, 'roller'],
             [2, 33, 9, 3, 'pipe', null, 'spare'],
@@ -2198,31 +2351,31 @@ const LEVELS = [
            { t: 'tack', fx: 0.34, fy: 0.66, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.66, fy: 0.66, dir: [1, 1], spd: 0 }],
     pickups: [{ fx: 0.50, fy: 0.52, kind: 'spare' }] },
-  { name: 'Black Row', art: 38, target: 86, can: '#4D7CFF', fuse: true, prizes: true, guard: 41,
+  { name: 'Black Row', art: 38, target: 73, can: '#4D7CFF', fuse: true, prizes: true, guard: 41,
     walls: [[17, 13, 5, 6, 'ac', null, 'spare'],
             [18, 37, 5, 6, 'ac', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 13 },
            { t: 'dog', edge: 'right', at: 0.5, spd: 12 },
            { t: 'light', t0: 0.64, spd: 10, width: 1.6 }] },
-  { name: 'Loading Bay', art: 39, target: 86, can: '#00FFA3', fuse: true, prizes: true, guard: 41,
+  { name: 'Loading Bay', art: 39, target: 74, can: '#00FFA3', fuse: true, prizes: true, guard: 41,
     walls: [[13, 21, 5, 6, 'window', null, 'smoke', [3.6, 2.6]],
             [23, 35, 5, 6, 'window', null, 'smoke', [2.4, 2.8]]],
     crew: [{ t: 'wasp', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 19 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 13 },
            { t: 'light', t0: 0.3, spd: 10, width: 1.6 }] },
-  { name: 'Paper Fall', art: 40, target: 86, can: '#00EAFF', fuse: true, prizes: true, guard: 41,
+  { name: 'Paper Fall', art: 40, target: 74, can: '#00EAFF', fuse: true, prizes: true, guard: 41,
     walls: [[17, 13, 5, 6, 'ac', null, 'speed'],
             [18, 37, 5, 6, 'ac', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 13 },
            { t: 'light', t0: 0.37, spd: 11, width: 1.6 }] },
-  { name: 'Steep Cut', art: 41, target: 86, can: '#9D5CFF', fuse: true, prizes: true, guard: 41,
+  { name: 'Steep Cut', art: 41, target: 75, can: '#9D5CFF', fuse: true, prizes: true, guard: 41,
     walls: [[9, 16, 7, 9, 'window', null, 'spare'],
             [24, 31, 7, 9, 'window', null, 'roller']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'dog', edge: 'left', at: 0.35, spd: 12 }] },
-  { name: 'Quiet Beacon', art: 42, target: 86, can: '#B6FF3C', fuse: true, prizes: true, guard: 41,
+  { name: 'Quiet Beacon', art: 42, target: 74, can: '#B6FF3C', fuse: true, prizes: true, guard: 41,
     walls: [[12, 17, 5, 6, 'window', null, 'patch'],
             [23, 17, 5, 6, 'window', null, 'spare'],
             [12, 33, 5, 6, 'window', null, 'roller'],
@@ -2230,18 +2383,18 @@ const LEVELS = [
     crew: [{ t: 'hauler', fx: 0.7, fy: 0.7, dir: [-1, 1], spd: 8 },
            { t: 'hauler', fx: 0.5, fy: 0.8, dir: [-1, 1], spd: 8 }],
     pickups: [{ fx: 0.50, fy: 0.40, kind: 'roller' }] },
-  { name: 'Brick Round', art: 43, target: 86, can: '#4D7CFF', fuse: true, prizes: true, guard: 41,
+  { name: 'Brick Round', art: 43, target: 74, can: '#4D7CFF', fuse: true, prizes: true, guard: 41,
     walls: [[13, 21, 5, 6, 'window', null, 'spare', [3.6, 2.6]],
             [23, 35, 5, 6, 'window', null, 'roller', [2.4, 2.8]]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'light', t0: 0.7, spd: 11, width: 1.5 }] },
-  { name: 'Steep Corner', art: 44, target: 86, can: '#00FFA3', fuse: true, prizes: true, guard: 41,
+  { name: 'Steep Corner', art: 44, target: 75, can: '#00FFA3', fuse: true, prizes: true, guard: 41,
     walls: [[9, 14, 2, 13, 'drain', null, 'spare', [3.2, 2.2]],
             [19, 26, 2, 13, 'drain', null, 'spare', [2.6, 3]],
             [29, 18, 2, 13, 'drain', null, 'roller', [3.8, 2.4]]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'dog', edge: 'bottom', at: 0.35, spd: 12 }] },
-  { name: 'Glass Break', art: 45, target: 87, can: '#00EAFF', fuse: true, prizes: true, guard: 41,
+  { name: 'Glass Break', art: 45, target: 74, can: '#00EAFF', fuse: true, prizes: true, guard: 41,
     walls: [[12, 17, 5, 6, 'window', null, 'smoke'],
             [23, 17, 5, 6, 'window', null, 'speed'],
             [12, 33, 5, 6, 'window', null, 'speed'],
@@ -2250,7 +2403,7 @@ const LEVELS = [
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 13 },
            { t: 'dog', edge: 'left', at: 0.5, spd: 12 },
            { t: 'light', t0: 0.52, spd: 10, width: 1.6 }] },
-  { name: 'Blind Yard', art: 46, target: 87, can: '#9D5CFF', fuse: true, prizes: true, guard: 41,
+  { name: 'Blind Yard', art: 46, target: 74, can: '#9D5CFF', fuse: true, prizes: true, guard: 41,
     walls: [[7, 2, 2, 13, 'drain', null, 'roller'],
             [31, 41, 2, 13, 'drain', null, 'roller'],
             [7, 41, 2, 13, 'drain', null, 'spare'],
@@ -2260,14 +2413,14 @@ const LEVELS = [
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 13 },
            { t: 'light', t0: 0.6599999999999999, spd: 10, width: 1.6 }] },
   /* 348  ARRIVES: clear. */
-  { name: 'Gold Bay', art: 47, target: 87, can: '#B6FF3C', fuse: true, prizes: true, guard: 40,
+  { name: 'Gold Bay', art: 47, target: 74, can: '#B6FF3C', fuse: true, prizes: true, guard: 40,
     walls: [[7, 2, 2, 17, 'drain', null, 'clear'],
             [31, 37, 2, 17, 'drain', null, 'clear']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 13 },
            { t: 'light', t0: 0.61, spd: 11, width: 1.6 }],
     pickups: [{ fx: 0.50, fy: 0.60, kind: 'clear' }] },
-  { name: 'Tin Round', art: 48, target: 87, can: '#4D7CFF', fuse: true, prizes: true, guard: 40,
+  { name: 'Tin Round', art: 48, target: 73, can: '#4D7CFF', fuse: true, prizes: true, guard: 40,
     walls: [[17, 13, 5, 6, 'ac', null, 'clear'],
             [18, 37, 5, 6, 'ac', null, 'speed']],
     crew: [{ t: 'tack', fx: 0.5, fy: 0.72, dir: [1, 1], spd: 0 },
@@ -2275,7 +2428,7 @@ const LEVELS = [
            { t: 'dog', edge: 'bottom', at: 0.5, spd: 12 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 13 }] },
   /* 350  Chapter 7's warden, tier 7. */
-  { name: 'Blind Reach', art: 49, target: 87, can: '#00FFA3', fuse: true, prizes: true, guard: 40, bossTier: 7,
+  { name: 'Blind Reach', art: 49, target: 75, can: '#00FFA3', fuse: true, prizes: true, guard: 40, bossTier: 7,
     walls: [[7, 2, 2, 15, 'drain', null, 'clear'],
             [31, 39, 2, 15, 'drain', null, 'speed']],
     crew: [{ t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 10, boss: true },
@@ -2286,55 +2439,55 @@ const LEVELS = [
   /* ════ CHAPTER 8 · FAST WORK · 351–400 ════
      A thinner nozzle, and something quick enough to need it.
      Boards between arrivals are practice: they reach only for rules already taught. */
-  { name: 'Wet Lot', art: 50, target: 87, can: '#00EAFF', fuse: true, prizes: true, guard: 40,
+  { name: 'Wet Lot', art: 50, target: 74, can: '#00EAFF', fuse: true, prizes: true, guard: 40,
     walls: [[9, 16, 7, 9, 'window', null, 'smoke'],
             [24, 31, 7, 9, 'window', null, 'clear']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'wasp', fx: 0.76, fy: 0.26, dir: [1, 1], spd: 19 }] },
-  { name: 'Night Porter', art: 40, target: 87, can: '#9D5CFF', fuse: true, prizes: true, guard: 38,
+  { name: 'Night Porter', art: 40, target: 72, can: '#9D5CFF', fuse: true, prizes: true, guard: 38,
     walls: [[7, 2, 2, 15, 'drain', null, 'patch'], [31, 39, 2, 15, 'drain', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.50, fy: 0.42, dir: [1, 1], spd: 12 },
            { t: 'drone', fx: 0.24, fy: 0.74, dir: [-1, 1], spd: 12 },
            { t: 'dog', edge: 'top', at: 0.35, spd: 12 }] },
-  { name: 'Wide Pass', art: 52, target: 87, can: '#B6FF3C', fuse: true, prizes: true, guard: 40,
+  { name: 'Wide Pass', art: 52, target: 75, can: '#B6FF3C', fuse: true, prizes: true, guard: 40,
     walls: [[8, 2, 2, 16, 'drain', null, 'smoke'],
             [2, 44, 10, 3, 'scaffold', 66]],
     crew: [{ t: 'wasp', fx: 0.5, fy: 0.8, dir: [1, -1], spd: 19 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 13 },
            { t: 'light', t0: 0.42, spd: 10, width: 1.6 }],
     pickups: [{ fx: 0.50, fy: 0.57, kind: 'patch' }] },
-  { name: 'High Break', art: 53, target: 87, can: '#4D7CFF', shape: 'circle', fuse: true, prizes: true, guard: 40,
+  { name: 'High Break', art: 53, target: 74, can: '#4D7CFF', shape: 'circle', fuse: true, prizes: true, guard: 40,
     walls: [[8, 2, 2, 16, 'drain', null, 'clear'],
             [2, 44, 10, 3, 'scaffold', 50]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 13 },
            { t: 'dog', edge: 'left', at: 0.4, spd: 12 },
            { t: 'light', t0: 0.56, spd: 10, width: 1.5 }] },
-  { name: 'Wide Stair', art: 54, target: 87, can: '#00FFA3', fuse: true, prizes: true, guard: 40,
+  { name: 'Wide Stair', art: 54, target: 74, can: '#00FFA3', fuse: true, prizes: true, guard: 40,
     walls: [[13, 8, 2, 26, 'drain', null, 'patch']],
     crew: [{ t: 'tack', fx: 0.66, fy: 0.66, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.5, fy: 0.72, dir: [1, 1], spd: 0 },
            { t: 'dog', edge: 'right', at: 0.5, spd: 13 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 }] },
-  { name: 'Iron Lamp', art: 55, target: 87, can: '#00EAFF', shape: 'circle', fuse: true, prizes: true, guard: 40,
+  { name: 'Iron Lamp', art: 55, target: 73, can: '#00EAFF', shape: 'circle', fuse: true, prizes: true, guard: 40,
     walls: [[7, 2, 2, 17, 'drain', null, 'clear'],
             [31, 37, 2, 17, 'drain', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 13 }] },
-  { name: 'Dead Lamp', art: 56, target: 87, can: '#9D5CFF', fuse: true, prizes: true, guard: 40,
+  { name: 'Dead Lamp', art: 56, target: 73, can: '#9D5CFF', fuse: true, prizes: true, guard: 40,
     walls: [[9, 14, 2, 13, 'drain', null, 'patch', [3.2, 2.2]],
             [19, 26, 2, 13, 'drain', null, 'clear', [2.6, 3]],
             [29, 18, 2, 13, 'drain', null, 'patch', [3.8, 2.4]]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'tack', fx: 0.5, fy: 0.72, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.28, fy: 0.5, dir: [1, 1], spd: 0 }] },
-  { name: 'Slow Line', art: 57, target: 87, can: '#B6FF3C', fuse: true, prizes: true, guard: 40,
+  { name: 'Slow Line', art: 57, target: 74, can: '#B6FF3C', fuse: true, prizes: true, guard: 40,
     walls: [[17, 13, 5, 6, 'ac', null, 'clear'],
             [18, 37, 5, 6, 'ac', null, 'spare']],
     crew: [{ t: 'hauler', fx: 0.8, fy: 0.5, dir: [1, -1], spd: 9 },
            { t: 'dog', edge: 'left', at: 0.4, spd: 13 }],
     pickups: [{ fx: 0.50, fy: 0.65, kind: 'clear' }] },
-  { name: 'Deep Ember', art: 58, target: 87, can: '#4D7CFF', fuse: true, prizes: true, guard: 40,
+  { name: 'Deep Ember', art: 58, target: 74, can: '#4D7CFF', fuse: true, prizes: true, guard: 40,
     walls: [[8, 6, 2, 15, 'drain', null, 'clear'],
             [30, 6, 2, 15, 'drain', null, 'smoke'],
             [2, 30, 12, 3, 'scaffold']],
@@ -2342,28 +2495,28 @@ const LEVELS = [
            { t: 'tack', fx: 0.66, fy: 0.36, dir: [1, 1], spd: 0 },
            { t: 'dog', edge: 'right', at: 0.5, spd: 13 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 }] },
-  { name: 'Hard Roof', art: 59, target: 87, can: '#00FFA3', fuse: true, prizes: true, guard: 39,
+  { name: 'Hard Roof', art: 59, target: 75, can: '#00FFA3', fuse: true, prizes: true, guard: 39,
     walls: [[17, 25, 6, 6, 'ac', null, 'clear']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'wasp', fx: 0.76, fy: 0.26, dir: [-1, -1], spd: 20 }] },
-  { name: 'Tin Span', art: 60, target: 87, can: '#00EAFF', shape: 'circle', fuse: true, prizes: true, guard: 39,
+  { name: 'Tin Span', art: 60, target: 74, can: '#00EAFF', shape: 'circle', fuse: true, prizes: true, guard: 39,
     walls: [[17, 25, 6, 6, 'ac', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'dog', edge: 'bottom', at: 0.4, spd: 13 },
            { t: 'light', t0: 0.43, spd: 11, width: 1.5 }] },
-  { name: 'Steep Duct', art: 61, target: 87, can: '#9D5CFF', shape: 'arch', fuse: true, prizes: true, guard: 39,
+  { name: 'Steep Duct', art: 61, target: 73, can: '#9D5CFF', shape: 'arch', fuse: true, prizes: true, guard: 39,
     walls: [[8, 6, 2, 15, 'drain', null, 'roller'],
             [30, 6, 2, 15, 'drain', null, 'spare'],
             [2, 30, 12, 3, 'scaffold']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 }],
     pickups: [{ fx: 0.50, fy: 0.35, kind: 'smoke' }] },
-  { name: 'Last Crack', art: 62, target: 87, can: '#B6FF3C', fuse: true, prizes: true, guard: 39,
+  { name: 'Last Crack', art: 62, target: 75, can: '#B6FF3C', fuse: true, prizes: true, guard: 39,
     walls: [[7, 2, 2, 17, 'drain', null, 'roller'],
             [31, 37, 2, 17, 'drain', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 }] },
-  { name: 'Soft Edge', art: 63, target: 87, can: '#4D7CFF', fuse: true, prizes: true, guard: 39,
+  { name: 'Soft Edge', art: 63, target: 74, can: '#4D7CFF', fuse: true, prizes: true, guard: 39,
     walls: [[7, 2, 2, 13, 'drain', null, 'roller'],
             [31, 41, 2, 13, 'drain', null, 'roller'],
             [7, 41, 2, 13, 'drain', null, 'speed'],
@@ -2372,14 +2525,14 @@ const LEVELS = [
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'tack', fx: 0.5, fy: 0.28, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.5, fy: 0.72, dir: [1, 1], spd: 0 }] },
-  { name: 'Loud Smoke', art: 64, target: 87, can: '#00FFA3', fuse: true, prizes: true, guard: 39,
+  { name: 'Loud Smoke', art: 64, target: 74, can: '#00FFA3', fuse: true, prizes: true, guard: 39,
     walls: [[2, 11, 9, 3, 'pipe', null, 'patch'],
             [29, 21, 9, 3, 'pipe', null, 'roller'],
             [2, 33, 9, 3, 'pipe', null, 'spare'],
             [29, 43, 9, 3, 'pipe', null, 'patch']],
     crew: [{ t: 'hauler', fx: 0.5, fy: 0.8, dir: [-1, -1], spd: 9 },
            { t: 'dog', edge: 'bottom', at: 0.4, spd: 13 }] },
-  { name: 'Night Shift', art: 41, target: 88, can: '#00FFA3', fuse: true,
+  { name: 'Night Shift', art: 41, target: 76, can: '#00FFA3', fuse: true,
     prizes: true, guard: 36,
     walls: [[18, 16, 5, 5, 'ac', null, 'patch'], [18, 36, 5, 5, 'ac', null, 'patch'],
             [12, 26, 2, 10, 'drain', null, 'smoke'], [27, 26, 2, 10, 'drain', null, 'spare']],
@@ -2389,30 +2542,30 @@ const LEVELS = [
            { t: 'dog', edge: 'bottom', at: 0.50, spd: 12 },
            { t: 'light', t0: 0.30, spd: 11, width: 1.7 }],
     pickups: [{ fx: 0.50, fy: 0.22, kind: 'roller' }] },
-  { name: 'Cold Shift', art: 66, target: 87, can: '#9D5CFF', fuse: true, prizes: true, guard: 39,
+  { name: 'Cold Shift', art: 66, target: 73, can: '#9D5CFF', fuse: true, prizes: true, guard: 39,
     walls: [[13, 21, 5, 6, 'window', null, 'spare', [3.6, 2.6]],
             [23, 35, 5, 6, 'window', null, 'roller', [2.4, 2.8]]],
     crew: [{ t: 'hauler', fx: 0.8, fy: 0.5, dir: [-1, 1], spd: 9 },
            { t: 'wasp', fx: 0.24, fy: 0.72, dir: [-1, -1], spd: 20 },
            { t: 'tack', fx: 0.72, fy: 0.5, dir: [1, 1], spd: 0 }] },
-  { name: 'Black Lane', art: 67, target: 87, can: '#B6FF3C', shape: 'arch', fuse: true, prizes: true, guard: 39,
+  { name: 'Black Lane', art: 67, target: 74, can: '#B6FF3C', shape: 'arch', fuse: true, prizes: true, guard: 39,
     walls: [[17, 25, 6, 6, 'ac', null, 'clear'],
             [17, 11, 6, 5, 'window', null, 'roller', [2.8, 2.6]]],
     crew: [{ t: 'hauler', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 9 },
            { t: 'hauler', fx: 0.76, fy: 0.26, dir: [1, 1], spd: 9 }],
     pickups: [{ fx: 0.50, fy: 0.38, kind: 'roller' }] },
-  { name: 'Wet Reach', art: 68, target: 87, can: '#4D7CFF', shape: 'arch', fuse: true, prizes: true, guard: 39,
+  { name: 'Wet Reach', art: 68, target: 74, can: '#4D7CFF', shape: 'arch', fuse: true, prizes: true, guard: 39,
     walls: [[7, 2, 2, 17, 'drain', null, 'roller'],
             [31, 37, 2, 17, 'drain', null, 'clear']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 }] },
-  { name: 'Soft Roof', art: 69, target: 87, can: '#00FFA3', fuse: true, prizes: true, guard: 39,
+  { name: 'Soft Roof', art: 69, target: 75, can: '#00FFA3', fuse: true, prizes: true, guard: 39,
     walls: [[9, 14, 2, 13, 'drain', null, 'smoke', [3.2, 2.2]],
             [19, 26, 2, 13, 'drain', null, 'speed', [2.6, 3]],
             [29, 18, 2, 13, 'drain', null, 'spare', [3.8, 2.4]]],
     crew: [{ t: 'drone', fx: 0.5, fy: 0.18, dir: [1, 1], spd: 14, main: true },
            { t: 'drone', fx: 0.5, fy: 0.8, dir: [-1, -1], spd: 14, main: true }] },
-  { name: 'Thin Smoke', art: 70, target: 87, can: '#00EAFF', fuse: true, prizes: true, guard: 38,
+  { name: 'Thin Smoke', art: 70, target: 73, can: '#00EAFF', fuse: true, prizes: true, guard: 38,
     walls: [[12, 17, 5, 6, 'window', null, 'patch'],
             [23, 17, 5, 6, 'window', null, 'spare'],
             [12, 33, 5, 6, 'window', null, 'clear'],
@@ -2421,12 +2574,12 @@ const LEVELS = [
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 },
            { t: 'light', t0: 0.37, spd: 12, width: 1.6 }],
     pickups: [{ fx: 0.50, fy: 0.53, kind: 'roller' }] },
-  { name: 'Gold Arch', art: 71, target: 87, can: '#9D5CFF', shape: 'arch', fuse: true, guard: 38,
+  { name: 'Gold Arch', art: 71, target: 74, can: '#9D5CFF', shape: 'arch', fuse: true, guard: 38,
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 },
            { t: 'dog', edge: 'top', at: 0.5, spd: 13 },
            { t: 'light', t0: 0.28, spd: 11, width: 1.6 }] },
-  { name: 'Loud Fall', art: 72, target: 87, can: '#B6FF3C', fuse: true, prizes: true, guard: 38,
+  { name: 'Loud Fall', art: 72, target: 74, can: '#B6FF3C', fuse: true, prizes: true, guard: 38,
     walls: [[7, 2, 2, 13, 'drain', null, 'patch'],
             [31, 41, 2, 13, 'drain', null, 'clear'],
             [7, 41, 2, 13, 'drain', null, 'spare'],
@@ -2435,7 +2588,7 @@ const LEVELS = [
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 13 }] },
-  { name: 'White Sill', art: 73, target: 88, can: '#4D7CFF', fuse: true, prizes: true, guard: 38,
+  { name: 'White Sill', art: 73, target: 74, can: '#4D7CFF', fuse: true, prizes: true, guard: 38,
     walls: [[7, 2, 2, 17, 'drain', null, 'smoke'],
             [31, 37, 2, 17, 'drain', null, 'speed']],
     crew: [{ t: 'tack', fx: 0.28, fy: 0.5, dir: [1, 1], spd: 0 },
@@ -2443,14 +2596,14 @@ const LEVELS = [
            { t: 'dog', edge: 'left', at: 0.5, spd: 13 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 }],
     pickups: [{ fx: 0.50, fy: 0.64, kind: 'patch' }] },
-  { name: 'The Lightwell', art: 74, target: 88, can: '#00FFA3', fuse: true, prizes: true, guard: 38,
+  { name: 'The Lightwell', art: 74, target: 75, can: '#00FFA3', fuse: true, prizes: true, guard: 38,
     walls: [[17, 13, 5, 6, 'ac', null, 'speed'],
             [18, 37, 5, 6, 'ac', null, 'speed']],
     crew: [{ t: 'tack', fx: 0.72, fy: 0.5, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.66, fy: 0.36, dir: [1, 1], spd: 0 },
            { t: 'dog', edge: 'right', at: 0.5, spd: 13 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 }] },
-  { name: 'Gold Block', art: 75, target: 88, can: '#00EAFF', fuse: true, prizes: true, guard: 38,
+  { name: 'Gold Block', art: 75, target: 74, can: '#00EAFF', fuse: true, prizes: true, guard: 38,
     walls: [[8, 10, 2, 15, 'drain', null, 'spare'],
             [14, 28, 2, 15, 'drain', null, 'smoke'],
             [25, 12, 2, 15, 'drain', null, 'speed'],
@@ -2458,20 +2611,20 @@ const LEVELS = [
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'tack', fx: 0.34, fy: 0.36, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.66, fy: 0.36, dir: [1, 1], spd: 0 }] },
-  { name: 'Loud Joint', art: 76, target: 88, can: '#9D5CFF', fuse: true, prizes: true, guard: 38,
+  { name: 'Loud Joint', art: 76, target: 75, can: '#9D5CFF', fuse: true, prizes: true, guard: 38,
     walls: [[8, 6, 2, 15, 'drain', null, 'speed'],
             [30, 6, 2, 15, 'drain', null, 'patch'],
             [2, 30, 12, 3, 'scaffold']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'tack', fx: 0.66, fy: 0.36, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.34, fy: 0.66, dir: [1, 1], spd: 0 }] },
-  { name: 'Steep Span', art: 77, target: 88, can: '#B6FF3C', shape: 'circle', fuse: true, prizes: true, guard: 38,
+  { name: 'Steep Span', art: 77, target: 75, can: '#B6FF3C', shape: 'circle', fuse: true, prizes: true, guard: 38,
     walls: [[17, 25, 6, 6, 'ac', null, 'clear'],
             [17, 11, 6, 5, 'window', null, 'smoke', [2.8, 2.6]]],
     crew: [{ t: 'hauler', fx: 0.3, fy: 0.24, dir: [1, -1], spd: 9 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 }],
     pickups: [{ fx: 0.50, fy: 0.60, kind: 'speed' }] },
-  { name: 'Far Back', art: 78, target: 88, can: '#4D7CFF', shape: 'arch', fuse: true, prizes: true, guard: 38,
+  { name: 'Far Back', art: 78, target: 75, can: '#4D7CFF', shape: 'arch', fuse: true, prizes: true, guard: 38,
     walls: [[8, 10, 2, 15, 'drain', null, 'roller'],
             [14, 28, 2, 15, 'drain', null, 'smoke'],
             [25, 12, 2, 15, 'drain', null, 'clear'],
@@ -2479,7 +2632,7 @@ const LEVELS = [
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'tack', fx: 0.66, fy: 0.66, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.5, fy: 0.28, dir: [1, 1], spd: 0 }] },
-  { name: 'Brick Cinder', art: 79, target: 88, can: '#00FFA3', fuse: true, prizes: true, guard: 38,
+  { name: 'Brick Cinder', art: 79, target: 75, can: '#00FFA3', fuse: true, prizes: true, guard: 38,
     walls: [[2, 11, 9, 3, 'pipe', null, 'smoke'],
             [29, 21, 9, 3, 'pipe', null, 'patch'],
             [2, 33, 9, 3, 'pipe', null, 'speed'],
@@ -2489,44 +2642,44 @@ const LEVELS = [
            { t: 'dog', edge: 'top', at: 0.5, spd: 13 },
            { t: 'light', t0: 0.28, spd: 11, width: 1.6 }],
     pickups: [{ fx: 0.50, fy: 0.31, kind: 'speed' }] },
-  { name: 'Wide Rise', art: 80, target: 88, can: '#00EAFF', fuse: true, prizes: true, guard: 38,
+  { name: 'Wide Rise', art: 80, target: 75, can: '#00EAFF', fuse: true, prizes: true, guard: 38,
     walls: [[13, 8, 2, 26, 'drain', null, 'patch']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 },
            { t: 'dog', edge: 'bottom', at: 0.5, spd: 13 },
            { t: 'light', t0: 0.4, spd: 11, width: 1.6 }],
     pickups: [{ fx: 0.50, fy: 0.51, kind: 'roller' }] },
-  { name: 'Dead Rise', art: 81, target: 88, can: '#9D5CFF', fuse: true, prizes: true, guard: 37,
+  { name: 'Dead Rise', art: 81, target: 74, can: '#9D5CFF', fuse: true, prizes: true, guard: 37,
     walls: [[9, 14, 2, 13, 'drain', null, 'speed', [3.2, 2.2]],
             [19, 26, 2, 13, 'drain', null, 'smoke', [2.6, 3]],
             [29, 18, 2, 13, 'drain', null, 'clear', [3.8, 2.4]]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 13 }] },
-  { name: 'Glass Ledge', art: 82, target: 88, can: '#B6FF3C', fuse: true, prizes: true, guard: 37,
+  { name: 'Glass Ledge', art: 82, target: 75, can: '#B6FF3C', fuse: true, prizes: true, guard: 37,
     walls: [[17, 13, 5, 6, 'ac', null, 'clear'],
             [18, 37, 5, 6, 'ac', null, 'clear']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'light', t0: 0.6000000000000001, spd: 12, width: 1.5 }] },
-  { name: 'Deep Landing', art: 83, target: 88, can: '#4D7CFF', fuse: true, prizes: true, guard: 37,
+  { name: 'Deep Landing', art: 83, target: 74, can: '#4D7CFF', fuse: true, prizes: true, guard: 37,
     walls: [[17, 25, 6, 6, 'ac', null, 'patch'],
             [17, 11, 6, 5, 'window', null, 'roller', [2.8, 2.6]]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 },
            { t: 'light', t0: 0.73, spd: 12, width: 1.6 }],
     pickups: [{ fx: 0.50, fy: 0.42, kind: 'spare' }] },
-  { name: 'White Lot', art: 84, target: 88, can: '#00FFA3', fuse: true, prizes: true, guard: 37,
+  { name: 'White Lot', art: 84, target: 75, can: '#00FFA3', fuse: true, prizes: true, guard: 37,
     walls: [[13, 21, 5, 6, 'window', null, 'spare', [3.6, 2.6]],
             [23, 35, 5, 6, 'window', null, 'speed', [2.4, 2.8]]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 13 }] },
-  { name: 'Quiet Ramp', art: 85, target: 88, can: '#00EAFF', fuse: true, prizes: true, guard: 37,
+  { name: 'Quiet Ramp', art: 85, target: 75, can: '#00EAFF', fuse: true, prizes: true, guard: 37,
     walls: [[17, 25, 6, 6, 'ac', null, 'clear'],
             [17, 11, 6, 5, 'window', null, 'clear', [2.8, 2.6]]],
     crew: [{ t: 'hauler', fx: 0.5, fy: 0.46, dir: [1, -1], spd: 9 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 }] },
-  { name: 'High Round', art: 86, target: 88, can: '#9D5CFF', shape: 'arch', fuse: true, prizes: true, guard: 37,
+  { name: 'High Round', art: 86, target: 74, can: '#9D5CFF', shape: 'arch', fuse: true, prizes: true, guard: 37,
     walls: [[2, 11, 9, 3, 'pipe', null, 'clear'],
             [29, 21, 9, 3, 'pipe', null, 'roller'],
             [2, 33, 9, 3, 'pipe', null, 'spare'],
@@ -2534,40 +2687,40 @@ const LEVELS = [
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 },
            { t: 'light', t0: 0.49, spd: 12, width: 1.6 }] },
-  { name: 'Dead Court', art: 87, target: 88, can: '#B6FF3C', fuse: true, prizes: true, guard: 37,
+  { name: 'Dead Court', art: 87, target: 73, can: '#B6FF3C', fuse: true, prizes: true, guard: 37,
     walls: [[9, 14, 2, 13, 'drain', null, 'spare', [3.2, 2.2]],
             [19, 26, 2, 13, 'drain', null, 'roller', [2.6, 3]],
             [29, 18, 2, 13, 'drain', null, 'smoke', [3.8, 2.4]]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'tack', fx: 0.5, fy: 0.28, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.5, fy: 0.72, dir: [1, 1], spd: 0 }] },
-  { name: 'First Ramp', art: 88, target: 88, can: '#4D7CFF', fuse: true, prizes: true, guard: 37,
+  { name: 'First Ramp', art: 88, target: 74, can: '#4D7CFF', fuse: true, prizes: true, guard: 37,
     walls: [[8, 6, 2, 15, 'drain', null, 'clear'],
             [30, 6, 2, 15, 'drain', null, 'clear'],
             [2, 30, 12, 3, 'scaffold']],
     crew: [{ t: 'dog', edge: 'top', at: 0.3, spd: 14 },
            { t: 'dog', edge: 'bottom', at: 0.7, ccw: true, spd: 14 }] },
-  { name: 'Deep Edge', art: 89, target: 88, can: '#00FFA3', fuse: true, prizes: true, guard: 37,
+  { name: 'Deep Edge', art: 89, target: 74, can: '#00FFA3', fuse: true, prizes: true, guard: 37,
     walls: [[7, 2, 2, 17, 'drain', null, 'roller'],
             [31, 37, 2, 17, 'drain', null, 'speed']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 13 }] },
-  { name: 'Blind Break', art: 90, target: 88, can: '#00EAFF', shape: 'cross', fuse: true, prizes: true, guard: 37,
+  { name: 'Blind Break', art: 90, target: 74, can: '#00EAFF', shape: 'cross', fuse: true, prizes: true, guard: 37,
     walls: [[12, 17, 5, 6, 'window', null, 'patch'],
             [23, 17, 5, 6, 'window', null, 'clear'],
             [12, 33, 5, 6, 'window', null, 'spare'],
             [23, 33, 5, 6, 'window', null, 'patch']],
     crew: [{ t: 'drone', fx: 0.5, fy: 0.18, dir: [-1, 1], spd: 9 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [-1, 1], spd: 9 }] },
-  { name: 'New Vent', art: 91, target: 88, can: '#9D5CFF', fuse: true, prizes: true, guard: 37,
+  { name: 'New Vent', art: 91, target: 75, can: '#9D5CFF', fuse: true, prizes: true, guard: 37,
     walls: [[9, 14, 2, 13, 'drain', null, 'roller', [3.2, 2.2]],
             [19, 26, 2, 13, 'drain', null, 'patch', [2.6, 3]],
             [29, 18, 2, 13, 'drain', null, 'spare', [3.8, 2.4]]],
     crew: [{ t: 'hauler', fx: 0.5, fy: 0.8, dir: [1, 1], spd: 9 },
            { t: 'wasp', fx: 0.3, fy: 0.24, dir: [1, -1], spd: 20 },
            { t: 'tack', fx: 0.34, fy: 0.36, dir: [1, 1], spd: 0 }] },
-  { name: 'Hard Side', art: 92, target: 88, can: '#B6FF3C', fuse: true, prizes: true, guard: 36,
+  { name: 'Hard Side', art: 92, target: 74, can: '#B6FF3C', fuse: true, prizes: true, guard: 36,
     walls: [[2, 11, 9, 3, 'pipe', null, 'patch'],
             [29, 21, 9, 3, 'pipe', null, 'speed'],
             [2, 33, 9, 3, 'pipe', null, 'spare'],
@@ -2575,20 +2728,20 @@ const LEVELS = [
     crew: [{ t: 'hauler', fx: 0.2, fy: 0.5, dir: [-1, -1], spd: 9 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 }],
     pickups: [{ fx: 0.50, fy: 0.46, kind: 'patch' }] },
-  { name: 'Dry Arch', art: 93, target: 88, can: '#4D7CFF', fuse: true, prizes: true, guard: 36,
+  { name: 'Dry Arch', art: 93, target: 75, can: '#4D7CFF', fuse: true, prizes: true, guard: 36,
     walls: [[8, 6, 2, 15, 'drain', null, 'spare'],
             [30, 6, 2, 15, 'drain', null, 'speed'],
             [2, 30, 12, 3, 'scaffold']],
     crew: [{ t: 'hauler', fx: 0.8, fy: 0.5, dir: [1, -1], spd: 9 },
            { t: 'wasp', fx: 0.24, fy: 0.72, dir: [1, 1], spd: 20 },
            { t: 'tack', fx: 0.34, fy: 0.66, dir: [1, 1], spd: 0 }] },
-  { name: 'Copper Yard', art: 94, target: 88, can: '#00FFA3', fuse: true, prizes: true, guard: 36,
+  { name: 'Copper Yard', art: 94, target: 74, can: '#00FFA3', fuse: true, prizes: true, guard: 36,
     walls: [[9, 16, 7, 9, 'window', null, 'speed'],
             [24, 31, 7, 9, 'window', null, 'patch']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'tack', fx: 0.66, fy: 0.66, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.5, fy: 0.28, dir: [1, 1], spd: 0 }] },
-  { name: 'Far Round', art: 95, target: 88, can: '#00EAFF', fuse: true, prizes: true, guard: 36,
+  { name: 'Far Round', art: 95, target: 76, can: '#00EAFF', fuse: true, prizes: true, guard: 36,
     walls: [[8, 6, 2, 15, 'drain', null, 'speed'],
             [30, 6, 2, 15, 'drain', null, 'roller'],
             [2, 30, 12, 3, 'scaffold']],
@@ -2596,25 +2749,25 @@ const LEVELS = [
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 },
            { t: 'dog', edge: 'top', at: 0.5, spd: 13 },
            { t: 'light', t0: 0.28, spd: 11, width: 1.6 }] },
-  { name: 'Wide Ash', art: 96, target: 88, can: '#9D5CFF', fuse: true, guard: 36,
+  { name: 'Wide Ash', art: 96, target: 76, can: '#9D5CFF', fuse: true, guard: 36,
     crew: [{ t: 'hauler', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 9 },
            { t: 'wasp', fx: 0.5, fy: 0.8, dir: [-1, 1], spd: 20 },
            { t: 'tack', fx: 0.5, fy: 0.72, dir: [1, 1], spd: 0 }] },
-  { name: 'Soft Bend', art: 97, target: 88, can: '#B6FF3C', fuse: true, prizes: true, guard: 36,
+  { name: 'Soft Bend', art: 97, target: 75, can: '#B6FF3C', fuse: true, prizes: true, guard: 36,
     walls: [[17, 25, 6, 6, 'ac', null, 'roller']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'tack', fx: 0.28, fy: 0.5, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.72, fy: 0.5, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.34, fy: 0.36, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.66, fy: 0.36, dir: [1, 1], spd: 0 }] },
-  { name: 'Short Drift', art: 98, target: 88, can: '#4D7CFF', fuse: true, prizes: true, guard: 36,
+  { name: 'Short Drift', art: 98, target: 74, can: '#4D7CFF', fuse: true, prizes: true, guard: 36,
     walls: [[8, 2, 2, 16, 'drain', null, 'spare'],
             [2, 44, 10, 3, 'scaffold', 63]],
     crew: [{ t: 'hauler', fx: 0.76, fy: 0.26, dir: [-1, 1], spd: 9 },
            { t: 'wasp', fx: 0.8, fy: 0.5, dir: [-1, -1], spd: 20 },
            { t: 'tack', fx: 0.72, fy: 0.5, dir: [1, 1], spd: 0 }] },
   /* 400  Chapter 8's warden, tier 8. */
-  { name: 'Dead Edge', art: 99, target: 88, can: '#00FFA3', fuse: true, prizes: true, guard: 36, bossTier: 8,
+  { name: 'Dead Edge', art: 99, target: 75, can: '#00FFA3', fuse: true, prizes: true, guard: 36, bossTier: 8,
     walls: [[7, 2, 2, 15, 'drain', null, 'patch'],
             [31, 39, 2, 15, 'drain', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 11, boss: true },
@@ -2625,13 +2778,13 @@ const LEVELS = [
   /* ════ CHAPTER 9 · THE SOLVENT · 401–450 ════
      Everything at once, and one bottle that answers it.
      Boards between arrivals are practice: they reach only for rules already taught. */
-  { name: 'Far Drift', art: 100, target: 89, can: '#00EAFF', fuse: true, prizes: true, guard: 36,
+  { name: 'Far Drift', art: 100, target: 75, can: '#00EAFF', fuse: true, prizes: true, guard: 36,
     walls: [[17, 25, 6, 6, 'ac', null, 'patch']],
     crew: [{ t: 'tack', fx: 0.66, fy: 0.36, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.66, fy: 0.66, dir: [1, 1], spd: 0 },
            { t: 'dog', edge: 'bottom', at: 0.5, spd: 13 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 }] },
-  { name: 'Short Round', art: 101, target: 89, can: '#9D5CFF', fuse: true, prizes: true, guard: 36,
+  { name: 'Short Round', art: 101, target: 74, can: '#9D5CFF', fuse: true, prizes: true, guard: 36,
     walls: [[8, 10, 2, 15, 'drain', null, 'speed'],
             [14, 28, 2, 15, 'drain', null, 'spare'],
             [25, 12, 2, 15, 'drain', null, 'speed'],
@@ -2641,7 +2794,7 @@ const LEVELS = [
            { t: 'dog', edge: 'left', at: 0.5, spd: 13 },
            { t: 'light', t0: 0.52, spd: 11, width: 1.6 }],
     pickups: [{ fx: 0.50, fy: 0.52, kind: 'patch' }] },
-  { name: 'Paper Cut', art: 102, target: 89, can: '#B6FF3C', fuse: true, prizes: true, guard: 36,
+  { name: 'Paper Cut', art: 102, target: 74, can: '#B6FF3C', fuse: true, prizes: true, guard: 36,
     walls: [[9, 14, 2, 13, 'drain', null, 'roller', [3.2, 2.2]],
             [19, 26, 2, 13, 'drain', null, 'clear', [2.6, 3]],
             [29, 18, 2, 13, 'drain', null, 'smoke', [3.8, 2.4]]],
@@ -2649,12 +2802,12 @@ const LEVELS = [
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 },
            { t: 'light', t0: 0.61, spd: 12, width: 1.6 }],
     pickups: [{ fx: 0.50, fy: 0.42, kind: 'spare' }] },
-  { name: 'Sharp Ramp', art: 103, target: 89, can: '#4D7CFF', fuse: true, guard: 36,
+  { name: 'Sharp Ramp', art: 103, target: 74, can: '#4D7CFF', fuse: true, guard: 36,
     crew: [{ t: 'tack', fx: 0.5, fy: 0.28, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.28, fy: 0.5, dir: [1, 1], spd: 0 },
            { t: 'dog', edge: 'top', at: 0.5, spd: 13 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 }] },
-  { name: 'Late Dock', art: 104, target: 89, can: '#00FFA3', fuse: true, prizes: true, guard: 35,
+  { name: 'Late Dock', art: 104, target: 75, can: '#00FFA3', fuse: true, prizes: true, guard: 35,
     walls: [[2, 11, 9, 3, 'pipe', null, 'patch'],
             [29, 21, 9, 3, 'pipe', null, 'smoke'],
             [2, 33, 9, 3, 'pipe', null, 'patch'],
@@ -2662,23 +2815,23 @@ const LEVELS = [
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'tack', fx: 0.5, fy: 0.72, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.28, fy: 0.5, dir: [1, 1], spd: 0 }] },
-  { name: 'Wet Edge', art: 105, target: 89, can: '#00EAFF', fuse: true, prizes: true, guard: 35,
+  { name: 'Wet Edge', art: 105, target: 74, can: '#00EAFF', fuse: true, prizes: true, guard: 35,
     walls: [[13, 21, 5, 6, 'window', null, 'speed', [3.6, 2.6]],
             [23, 35, 5, 6, 'window', null, 'spare', [2.4, 2.8]]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'dog', edge: 'left', at: 0.35, spd: 13 }] },
-  { name: 'Early Crack', art: 106, target: 89, can: '#9D5CFF', fuse: true, prizes: true, guard: 35,
+  { name: 'Early Crack', art: 106, target: 75, can: '#9D5CFF', fuse: true, prizes: true, guard: 35,
     walls: [[13, 8, 2, 26, 'drain', null, 'smoke']],
     crew: [{ t: 'hauler', fx: 0.24, fy: 0.72, dir: [-1, 1], spd: 9 },
            { t: 'dog', edge: 'right', at: 0.4, spd: 13 }] },
-  { name: 'Grey Shed', art: 107, target: 89, can: '#B6FF3C', fuse: true, prizes: true, guard: 35,
+  { name: 'Grey Shed', art: 107, target: 74, can: '#B6FF3C', fuse: true, prizes: true, guard: 35,
     walls: [[17, 25, 6, 6, 'ac', null, 'spare'],
             [17, 11, 6, 5, 'window', null, 'speed', [2.8, 2.6]]],
     crew: [{ t: 'tack', fx: 0.34, fy: 0.36, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.34, fy: 0.66, dir: [1, 1], spd: 0 },
            { t: 'dog', edge: 'top', at: 0.5, spd: 13 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 }] },
-  { name: 'Wet Cinder', art: 108, target: 89, can: '#4D7CFF', fuse: true, prizes: true, guard: 35,
+  { name: 'Wet Cinder', art: 108, target: 75, can: '#4D7CFF', fuse: true, prizes: true, guard: 35,
     walls: [[9, 14, 2, 13, 'drain', null, 'speed', [3.2, 2.2]],
             [19, 26, 2, 13, 'drain', null, 'roller', [2.6, 3]],
             [29, 18, 2, 13, 'drain', null, 'smoke', [3.8, 2.4]]],
@@ -2687,10 +2840,10 @@ const LEVELS = [
            { t: 'tack', fx: 0.34, fy: 0.66, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.66, fy: 0.66, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.5, fy: 0.28, dir: [1, 1], spd: 0 }] },
-  { name: 'Wide Ladder', art: 109, target: 89, can: '#00FFA3', fuse: true, guard: 35,
+  { name: 'Wide Ladder', art: 109, target: 75, can: '#00FFA3', fuse: true, guard: 35,
     crew: [{ t: 'hauler', fx: 0.5, fy: 0.8, dir: [1, -1], spd: 9 },
            { t: 'hauler', fx: 0.3, fy: 0.24, dir: [1, -1], spd: 9 }] },
-  { name: 'Red Rise', art: 110, target: 89, can: '#00EAFF', fuse: true, prizes: true, guard: 35,
+  { name: 'Red Rise', art: 110, target: 75, can: '#00EAFF', fuse: true, prizes: true, guard: 35,
     walls: [[7, 2, 2, 13, 'drain', null, 'patch'],
             [31, 41, 2, 13, 'drain', null, 'spare'],
             [7, 41, 2, 13, 'drain', null, 'smoke'],
@@ -2700,7 +2853,7 @@ const LEVELS = [
            { t: 'tack', fx: 0.66, fy: 0.66, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.5, fy: 0.28, dir: [1, 1], spd: 0 }],
     pickups: [{ fx: 0.50, fy: 0.51, kind: 'patch' }] },
-  { name: 'Blind Front', art: 111, target: 89, can: '#9D5CFF', fuse: true, prizes: true, guard: 35,
+  { name: 'Blind Front', art: 111, target: 74, can: '#9D5CFF', fuse: true, prizes: true, guard: 35,
     walls: [[13, 21, 5, 6, 'window', null, 'roller', [3.6, 2.6]],
             [23, 35, 5, 6, 'window', null, 'clear', [2.4, 2.8]]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
@@ -2709,14 +2862,14 @@ const LEVELS = [
            { t: 'tack', fx: 0.28, fy: 0.5, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.72, fy: 0.5, dir: [1, 1], spd: 0 }],
     pickups: [{ fx: 0.50, fy: 0.51, kind: 'roller' }] },
-  { name: 'Soft Yard', art: 112, target: 89, can: '#B6FF3C', fuse: true, prizes: true, guard: 35,
+  { name: 'Soft Yard', art: 112, target: 74, can: '#B6FF3C', fuse: true, prizes: true, guard: 35,
     walls: [[17, 25, 6, 6, 'ac', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 },
            { t: 'dog', edge: 'bottom', at: 0.5, spd: 13 },
            { t: 'light', t0: 0.4, spd: 11, width: 1.6 }],
     pickups: [{ fx: 0.50, fy: 0.40, kind: 'spare' }] },
-  { name: 'Cold Side', art: 113, target: 89, can: '#4D7CFF', fuse: true, prizes: true, guard: 35,
+  { name: 'Cold Side', art: 113, target: 74, can: '#4D7CFF', fuse: true, prizes: true, guard: 35,
     walls: [[12, 17, 5, 6, 'window', null, 'smoke'],
             [23, 17, 5, 6, 'window', null, 'roller'],
             [12, 33, 5, 6, 'window', null, 'clear'],
@@ -2724,7 +2877,7 @@ const LEVELS = [
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'wasp', fx: 0.76, fy: 0.26, dir: [-1, 1], spd: 20 }],
     pickups: [{ fx: 0.50, fy: 0.61, kind: 'patch' }] },
-  { name: 'Slow Pipe', art: 114, target: 89, can: '#00FFA3', fuse: true, prizes: true, guard: 35,
+  { name: 'Slow Pipe', art: 114, target: 74, can: '#00FFA3', fuse: true, prizes: true, guard: 35,
     walls: [[8, 10, 2, 15, 'drain', null, 'patch'],
             [14, 28, 2, 15, 'drain', null, 'clear'],
             [25, 12, 2, 15, 'drain', null, 'roller'],
@@ -2732,7 +2885,7 @@ const LEVELS = [
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 13 }] },
-  { name: 'Wet Side', art: 115, target: 89, can: '#00EAFF', fuse: true, prizes: true, guard: 34,
+  { name: 'Wet Side', art: 115, target: 76, can: '#00EAFF', fuse: true, prizes: true, guard: 34,
     walls: [[8, 10, 2, 15, 'drain', null, 'roller'],
             [14, 28, 2, 15, 'drain', null, 'spare'],
             [25, 12, 2, 15, 'drain', null, 'smoke'],
@@ -2741,11 +2894,11 @@ const LEVELS = [
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 },
            { t: 'dog', edge: 'top', at: 0.5, spd: 13 },
            { t: 'light', t0: 0.28, spd: 11, width: 1.6 }] },
-  { name: 'Nine Bells', art: 116, target: 89, can: '#9D5CFF', fuse: true, prizes: true, guard: 34,
+  { name: 'Nine Bells', art: 116, target: 74, can: '#9D5CFF', fuse: true, prizes: true, guard: 34,
     walls: [[17, 25, 6, 6, 'ac', null, 'speed']],
     crew: [{ t: 'wasp', fx: 0.2, fy: 0.5, dir: [1, -1], spd: 20 },
            { t: 'wasp', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 20 }] },
-  { name: 'Long Dock', art: 117, target: 89, can: '#B6FF3C', fuse: true, prizes: true, guard: 34,
+  { name: 'Long Dock', art: 117, target: 75, can: '#B6FF3C', fuse: true, prizes: true, guard: 34,
     walls: [[12, 17, 5, 6, 'window', null, 'speed'],
             [23, 17, 5, 6, 'window', null, 'spare'],
             [12, 33, 5, 6, 'window', null, 'patch'],
@@ -2753,7 +2906,7 @@ const LEVELS = [
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'tack', fx: 0.34, fy: 0.66, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.66, fy: 0.66, dir: [1, 1], spd: 0 }] },
-  { name: 'Red Signal', art: 118, target: 89, can: '#4D7CFF', fuse: true, prizes: true, guard: 34,
+  { name: 'Red Signal', art: 118, target: 76, can: '#4D7CFF', fuse: true, prizes: true, guard: 34,
     walls: [[12, 17, 5, 6, 'window', null, 'spare'],
             [23, 17, 5, 6, 'window', null, 'spare'],
             [12, 33, 5, 6, 'window', null, 'patch'],
@@ -2762,7 +2915,7 @@ const LEVELS = [
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 },
            { t: 'dog', edge: 'right', at: 0.5, spd: 13 },
            { t: 'light', t0: 0.64, spd: 11, width: 1.6 }] },
-  { name: 'Short Signal', art: 119, target: 89, can: '#00FFA3', fuse: true, prizes: true, guard: 34,
+  { name: 'Short Signal', art: 119, target: 75, can: '#00FFA3', fuse: true, prizes: true, guard: 34,
     walls: [[7, 2, 2, 17, 'drain', null, 'smoke'],
             [31, 37, 2, 17, 'drain', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
@@ -2770,18 +2923,18 @@ const LEVELS = [
            { t: 'tack', fx: 0.5, fy: 0.72, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.28, fy: 0.5, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.72, fy: 0.5, dir: [1, 1], spd: 0 }] },
-  { name: 'Soft Shed', art: 120, target: 89, can: '#00EAFF', fuse: true, prizes: true, guard: 34,
+  { name: 'Soft Shed', art: 120, target: 74, can: '#00EAFF', fuse: true, prizes: true, guard: 34,
     walls: [[8, 10, 2, 15, 'drain', null, 'clear'],
             [14, 28, 2, 15, 'drain', null, 'smoke'],
             [25, 12, 2, 15, 'drain', null, 'clear'],
             [31, 30, 2, 15, 'drain', null, 'clear']],
     crew: [{ t: 'hauler', fx: 0.8, fy: 0.5, dir: [-1, -1], spd: 9 },
            { t: 'hauler', fx: 0.24, fy: 0.72, dir: [-1, -1], spd: 9 }] },
-  { name: 'High Rail', art: 121, target: 89, can: '#9D5CFF', fuse: true, prizes: true, guard: 34,
+  { name: 'High Rail', art: 121, target: 76, can: '#9D5CFF', fuse: true, prizes: true, guard: 34,
     walls: [[13, 8, 2, 26, 'drain', null, 'speed']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'dog', edge: 'left', at: 0.35, spd: 13 }] },
-  { name: 'Late Lamp', art: 122, target: 89, can: '#B6FF3C', fuse: true, prizes: true, guard: 34,
+  { name: 'Late Lamp', art: 122, target: 74, can: '#B6FF3C', fuse: true, prizes: true, guard: 34,
     walls: [[7, 2, 2, 13, 'drain', null, 'speed'],
             [31, 41, 2, 13, 'drain', null, 'speed'],
             [7, 41, 2, 13, 'drain', null, 'spare'],
@@ -2791,7 +2944,7 @@ const LEVELS = [
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 13 }],
     pickups: [{ fx: 0.50, fy: 0.63, kind: 'patch' }] },
-  { name: 'Low Watch', art: 123, target: 89, can: '#4D7CFF', fuse: true, prizes: true, guard: 34,
+  { name: 'Low Watch', art: 123, target: 75, can: '#4D7CFF', fuse: true, prizes: true, guard: 34,
     walls: [[7, 2, 2, 13, 'drain', null, 'roller'],
             [31, 41, 2, 13, 'drain', null, 'spare'],
             [7, 41, 2, 13, 'drain', null, 'smoke'],
@@ -2799,34 +2952,34 @@ const LEVELS = [
             [17, 25, 6, 6, 'ac', null, 'spare']],
     crew: [{ t: 'hauler', fx: 0.7, fy: 0.7, dir: [1, 1], spd: 9 },
            { t: 'hauler', fx: 0.5, fy: 0.8, dir: [1, 1], spd: 9 }] },
-  { name: 'Early Cinder', art: 124, target: 89, can: '#00FFA3', fuse: true, prizes: true, guard: 34,
+  { name: 'Early Cinder', art: 124, target: 75, can: '#00FFA3', fuse: true, prizes: true, guard: 34,
     walls: [[7, 2, 2, 17, 'drain', null, 'roller'],
             [31, 37, 2, 17, 'drain', null, 'roller']],
     crew: [{ t: 'wasp', fx: 0.5, fy: 0.8, dir: [1, -1], spd: 20 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 },
            { t: 'light', t0: 0.42, spd: 11, width: 1.6 }] },
-  { name: 'Copper Ash', art: 125, target: 89, can: '#00EAFF', fuse: true, prizes: true, guard: 34,
+  { name: 'Copper Ash', art: 125, target: 75, can: '#00EAFF', fuse: true, prizes: true, guard: 34,
     walls: [[17, 25, 6, 6, 'ac', null, 'spare'],
             [17, 11, 6, 5, 'window', null, 'clear', [2.8, 2.6]]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 },
            { t: 'light', t0: 0.37, spd: 12, width: 1.6 }],
     pickups: [{ fx: 0.50, fy: 0.32, kind: 'roller' }] },
-  { name: 'Near Round', art: 126, target: 89, can: '#9D5CFF', shape: 'circle', fuse: true, prizes: true, guard: 33,
+  { name: 'Near Round', art: 126, target: 76, can: '#9D5CFF', shape: 'circle', fuse: true, prizes: true, guard: 33,
     walls: [[8, 6, 2, 15, 'drain', null, 'patch'],
             [30, 6, 2, 15, 'drain', null, 'roller'],
             [2, 30, 12, 3, 'scaffold']],
     crew: [{ t: 'wasp', fx: 0.8, fy: 0.5, dir: [1, 1], spd: 20 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 },
            { t: 'light', t0: 0.6599999999999999, spd: 11, width: 1.6 }] },
-  { name: 'Grey Ladder', art: 127, target: 89, can: '#B6FF3C', fuse: true, prizes: true, guard: 33,
+  { name: 'Grey Ladder', art: 127, target: 74, can: '#B6FF3C', fuse: true, prizes: true, guard: 33,
     walls: [[2, 11, 9, 3, 'pipe', null, 'clear'],
             [29, 21, 9, 3, 'pipe', null, 'clear'],
             [2, 33, 9, 3, 'pipe', null, 'clear'],
             [29, 43, 9, 3, 'pipe', null, 'clear']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'dog', edge: 'top', at: 0.35, spd: 13 }] },
-  { name: 'Gold Run', art: 128, target: 90, can: '#4D7CFF', shape: 'arch', fuse: true, prizes: true, guard: 33,
+  { name: 'Gold Run', art: 128, target: 75, can: '#4D7CFF', shape: 'arch', fuse: true, prizes: true, guard: 33,
     walls: [[8, 10, 2, 15, 'drain', null, 'clear'],
             [14, 28, 2, 15, 'drain', null, 'spare'],
             [25, 12, 2, 15, 'drain', null, 'smoke'],
@@ -2835,23 +2988,23 @@ const LEVELS = [
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 },
            { t: 'light', t0: 0.42, spd: 11, width: 1.6 }],
     pickups: [{ fx: 0.50, fy: 0.40, kind: 'spare' }] },
-  { name: 'Grey Lot', art: 129, target: 90, can: '#00FFA3', shape: 'cross', fuse: true, prizes: true, guard: 33,
+  { name: 'Grey Lot', art: 129, target: 74, can: '#00FFA3', shape: 'cross', fuse: true, prizes: true, guard: 33,
     walls: [[13, 8, 2, 26, 'drain', null, 'roller']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'dog', edge: 'left', at: 0.4, spd: 13 },
            { t: 'light', t0: 0.56, spd: 11, width: 1.5 }],
     pickups: [{ fx: 0.50, fy: 0.49, kind: 'spare' }] },
-  { name: 'Dry Rise', art: 130, target: 90, can: '#00EAFF', fuse: true, prizes: true, guard: 33,
+  { name: 'Dry Rise', art: 130, target: 75, can: '#00EAFF', fuse: true, prizes: true, guard: 33,
     walls: [[17, 13, 5, 6, 'ac', null, 'clear'],
             [18, 37, 5, 6, 'ac', null, 'patch']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'dog', edge: 'right', at: 0.35, spd: 13 }] },
-  { name: 'Low Stair', art: 131, target: 90, can: '#9D5CFF', fuse: true, guard: 33,
+  { name: 'Low Stair', art: 131, target: 76, can: '#9D5CFF', fuse: true, guard: 33,
     crew: [{ t: 'tack', fx: 0.34, fy: 0.36, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.34, fy: 0.66, dir: [1, 1], spd: 0 },
            { t: 'dog', edge: 'top', at: 0.5, spd: 13 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 }] },
-  { name: 'Black Pipe', art: 132, target: 90, can: '#B6FF3C', fuse: true, prizes: true, guard: 33,
+  { name: 'Black Pipe', art: 132, target: 76, can: '#B6FF3C', fuse: true, prizes: true, guard: 33,
     walls: [[17, 25, 6, 6, 'ac', null, 'clear'],
             [17, 11, 6, 5, 'window', null, 'smoke', [2.8, 2.6]]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
@@ -2859,19 +3012,19 @@ const LEVELS = [
            { t: 'tack', fx: 0.34, fy: 0.66, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.66, fy: 0.66, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.5, fy: 0.28, dir: [1, 1], spd: 0 }] },
-  { name: 'Flat Signal', art: 133, target: 90, can: '#4D7CFF', fuse: true, prizes: true, guard: 33,
+  { name: 'Flat Signal', art: 133, target: 75, can: '#4D7CFF', fuse: true, prizes: true, guard: 33,
     walls: [[17, 25, 6, 6, 'ac', null, 'spare'],
             [17, 11, 6, 5, 'window', null, 'patch', [2.8, 2.6]]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 13 }] },
-  { name: 'New Shed', art: 134, target: 90, can: '#00FFA3', fuse: true, prizes: true, guard: 33,
+  { name: 'New Shed', art: 134, target: 75, can: '#00FFA3', fuse: true, prizes: true, guard: 33,
     walls: [[13, 8, 2, 26, 'drain', null, 'speed']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 },
            { t: 'dog', edge: 'right', at: 0.5, spd: 13 },
            { t: 'light', t0: 0.64, spd: 11, width: 1.6 }] },
-  { name: 'Brick Lantern', art: 135, target: 90, can: '#00EAFF', fuse: true, prizes: true, guard: 33,
+  { name: 'Brick Lantern', art: 135, target: 76, can: '#00EAFF', fuse: true, prizes: true, guard: 33,
     walls: [[12, 17, 5, 6, 'window', null, 'clear'],
             [23, 17, 5, 6, 'window', null, 'smoke'],
             [12, 33, 5, 6, 'window', null, 'speed'],
@@ -2880,14 +3033,14 @@ const LEVELS = [
            { t: 'wasp', fx: 0.5, fy: 0.46, dir: [1, -1], spd: 20 },
            { t: 'tack', fx: 0.5, fy: 0.28, dir: [1, 1], spd: 0 }],
     pickups: [{ fx: 0.50, fy: 0.31, kind: 'clear' }] },
-  { name: 'Flat Vent', art: 136, target: 90, can: '#9D5CFF', shape: 'arch', fuse: true, prizes: true, guard: 33,
+  { name: 'Flat Vent', art: 136, target: 74, can: '#9D5CFF', shape: 'arch', fuse: true, prizes: true, guard: 33,
     walls: [[8, 2, 2, 16, 'drain', null, 'clear'],
             [2, 44, 10, 3, 'scaffold', 53]],
     crew: [{ t: 'hauler', fx: 0.5, fy: 0.8, dir: [-1, -1], spd: 9 },
            { t: 'wasp', fx: 0.3, fy: 0.24, dir: [-1, 1], spd: 20 },
            { t: 'tack', fx: 0.5, fy: 0.72, dir: [1, 1], spd: 0 }],
     pickups: [{ fx: 0.50, fy: 0.59, kind: 'speed' }] },
-  { name: 'Red Bend', art: 137, target: 90, can: '#B6FF3C', fuse: true, prizes: true, guard: 33,
+  { name: 'Red Bend', art: 137, target: 76, can: '#B6FF3C', fuse: true, prizes: true, guard: 33,
     walls: [[2, 11, 9, 3, 'pipe', null, 'patch'],
             [29, 21, 9, 3, 'pipe', null, 'speed'],
             [2, 33, 9, 3, 'pipe', null, 'roller'],
@@ -2895,26 +3048,26 @@ const LEVELS = [
     crew: [{ t: 'wasp', fx: 0.3, fy: 0.24, dir: [-1, 1], spd: 20 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 },
            { t: 'light', t0: 0.54, spd: 11, width: 1.6 }] },
-  { name: 'Soft Signal', art: 138, target: 90, can: '#4D7CFF', shape: 'circle', fuse: true, prizes: true, guard: 32,
+  { name: 'Soft Signal', art: 138, target: 76, can: '#4D7CFF', shape: 'circle', fuse: true, prizes: true, guard: 32,
     walls: [[9, 16, 7, 9, 'window', null, 'clear'],
             [24, 31, 7, 9, 'window', null, 'patch']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'dog', edge: 'right', at: 0.4, spd: 13 },
            { t: 'light', t0: 0.69, spd: 11, width: 1.5 }],
     pickups: [{ fx: 0.50, fy: 0.61, kind: 'spare' }] },
-  { name: 'Low Corner', art: 139, target: 90, can: '#00FFA3', fuse: true, prizes: true, guard: 32,
+  { name: 'Low Corner', art: 139, target: 76, can: '#00FFA3', fuse: true, prizes: true, guard: 32,
     walls: [[17, 13, 5, 6, 'ac', null, 'spare'],
             [18, 37, 5, 6, 'ac', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'dog', edge: 'top', at: 0.35, spd: 13 }] },
-  { name: 'Grey Line', art: 140, target: 90, can: '#00EAFF', fuse: true, prizes: true, guard: 32,
+  { name: 'Grey Line', art: 140, target: 76, can: '#00EAFF', fuse: true, prizes: true, guard: 32,
     walls: [[12, 17, 5, 6, 'window', null, 'speed'],
             [23, 17, 5, 6, 'window', null, 'clear'],
             [12, 33, 5, 6, 'window', null, 'speed'],
             [23, 33, 5, 6, 'window', null, 'speed']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'dog', edge: 'bottom', at: 0.35, spd: 13 }] },
-  { name: 'New Block', art: 141, target: 90, can: '#9D5CFF', fuse: true, prizes: true, guard: 32,
+  { name: 'New Block', art: 141, target: 75, can: '#9D5CFF', fuse: true, prizes: true, guard: 32,
     walls: [[12, 17, 5, 6, 'window', null, 'speed'],
             [23, 17, 5, 6, 'window', null, 'smoke'],
             [12, 33, 5, 6, 'window', null, 'speed'],
@@ -2924,10 +3077,10 @@ const LEVELS = [
            { t: 'tack', fx: 0.66, fy: 0.66, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.5, fy: 0.28, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.5, fy: 0.72, dir: [1, 1], spd: 0 }] },
-  { name: 'White Lane', art: 142, target: 90, can: '#B6FF3C', fuse: true, prizes: true, guard: 32,
+  { name: 'White Lane', art: 142, target: 76, can: '#B6FF3C', fuse: true, prizes: true, guard: 32,
     walls: [[17, 25, 6, 6, 'ac', null, 'roller']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 }] },
-  { name: 'Early Shed', art: 143, target: 90, can: '#4D7CFF', fuse: true, prizes: true, guard: 32,
+  { name: 'Early Shed', art: 143, target: 76, can: '#4D7CFF', fuse: true, prizes: true, guard: 32,
     walls: [[2, 11, 9, 3, 'pipe', null, 'patch'],
             [29, 21, 9, 3, 'pipe', null, 'clear'],
             [2, 33, 9, 3, 'pipe', null, 'spare'],
@@ -2938,7 +3091,7 @@ const LEVELS = [
            { t: 'tack', fx: 0.28, fy: 0.5, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.72, fy: 0.5, dir: [1, 1], spd: 0 }],
     pickups: [{ fx: 0.50, fy: 0.66, kind: 'spare' }] },
-  { name: 'Green Trace', art: 144, target: 90, can: '#00FFA3', shape: 'arch', fuse: true, prizes: true, guard: 32,
+  { name: 'Green Trace', art: 144, target: 76, can: '#00FFA3', shape: 'arch', fuse: true, prizes: true, guard: 32,
     walls: [[8, 6, 2, 15, 'drain', null, 'roller'],
             [30, 6, 2, 15, 'drain', null, 'smoke'],
             [2, 30, 12, 3, 'scaffold']],
@@ -2947,24 +3100,24 @@ const LEVELS = [
            { t: 'tack', fx: 0.28, fy: 0.5, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.72, fy: 0.5, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.34, fy: 0.36, dir: [1, 1], spd: 0 }] },
-  { name: 'Near Corner', art: 145, target: 90, can: '#00EAFF', fuse: true, prizes: true, guard: 32,
+  { name: 'Near Corner', art: 145, target: 76, can: '#00EAFF', fuse: true, prizes: true, guard: 32,
     walls: [[17, 13, 5, 6, 'ac', null, 'roller'],
             [18, 37, 5, 6, 'ac', null, 'clear']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'tack', fx: 0.28, fy: 0.5, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.72, fy: 0.5, dir: [1, 1], spd: 0 }] },
-  { name: 'Low Court', art: 146, target: 90, can: '#9D5CFF', fuse: true, guard: 32,
+  { name: 'Low Court', art: 146, target: 75, can: '#9D5CFF', fuse: true, guard: 32,
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 14 },
            { t: 'dog', edge: 'right', at: 0.4, spd: 13 },
            { t: 'light', t0: 0.69, spd: 11, width: 1.5 }] },
-  { name: 'Cold Sill', art: 147, target: 90, can: '#B6FF3C', fuse: true, prizes: true, guard: 32,
+  { name: 'Cold Sill', art: 147, target: 75, can: '#B6FF3C', fuse: true, prizes: true, guard: 32,
     walls: [[9, 16, 7, 9, 'window', null, 'speed'],
             [24, 31, 7, 9, 'window', null, 'roller']],
     crew: [{ t: 'tack', fx: 0.34, fy: 0.36, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.34, fy: 0.66, dir: [1, 1], spd: 0 },
            { t: 'dog', edge: 'top', at: 0.5, spd: 13 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 14 }] },
-  { name: 'Low Joint', art: 148, target: 90, can: '#4D7CFF', fuse: true, prizes: true, guard: 32,
+  { name: 'Low Joint', art: 148, target: 76, can: '#4D7CFF', fuse: true, prizes: true, guard: 32,
     walls: [[8, 6, 2, 15, 'drain', null, 'roller'],
             [30, 6, 2, 15, 'drain', null, 'patch'],
             [2, 30, 12, 3, 'scaffold']],
@@ -2972,7 +3125,7 @@ const LEVELS = [
            { t: 'dog', edge: 'bottom', at: 0.4, spd: 13 },
            { t: 'light', t0: 0.43, spd: 11, width: 1.5 }] },
   /* 450  Chapter 9's warden, tier 9. */
-  { name: 'Grey Ember', art: 149, target: 90, can: '#00FFA3', fuse: true, prizes: true, guard: 31, bossTier: 9,
+  { name: 'Grey Ember', art: 149, target: 75, can: '#00FFA3', fuse: true, prizes: true, guard: 31, bossTier: 9,
     walls: [[7, 2, 2, 15, 'drain', null, 'patch'],
             [31, 39, 2, 15, 'drain', null, 'clear']],
     crew: [{ t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 12, boss: true },
@@ -2982,13 +3135,13 @@ const LEVELS = [
   /* ════ CHAPTER 10 · WARDENS · 451–500 ════
      One body you cannot fence in. Squeeze it instead.
      Boards between arrivals are practice: they reach only for rules already taught. */
-  { name: 'First Floor', art: 0, target: 90, can: '#00EAFF', fuse: true, prizes: true, guard: 27,
+  { name: 'First Floor', art: 0, target: 76, can: '#00EAFF', fuse: true, prizes: true, guard: 27,
     walls: [[13, 21, 5, 6, 'window', null, 'clear', [3.6, 2.6]],
             [23, 35, 5, 6, 'window', null, 'clear', [2.4, 2.8]]],
     crew: [{ t: 'hauler', fx: 0.7, fy: 0.7, dir: [-1, 1], spd: 10 },
            { t: 'dog', edge: 'right', at: 0.4, spd: 14 }],
     pickups: [{ fx: 0.50, fy: 0.37, kind: 'roller' }] },
-  { name: 'First Ladder', art: 1, target: 90, can: '#9D5CFF', fuse: true, prizes: true, guard: 27,
+  { name: 'First Ladder', art: 1, target: 76, can: '#9D5CFF', fuse: true, prizes: true, guard: 27,
     walls: [[8, 10, 2, 15, 'drain', null, 'spare'],
             [14, 28, 2, 15, 'drain', null, 'clear'],
             [25, 12, 2, 15, 'drain', null, 'speed'],
@@ -2997,36 +3150,36 @@ const LEVELS = [
            { t: 'tack', fx: 0.28, fy: 0.5, dir: [1, 1], spd: 0 },
            { t: 'dog', edge: 'top', at: 0.5, spd: 14 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 15 }] },
-  { name: 'Flat Ramp', art: 2, target: 90, can: '#B6FF3C', fuse: true, prizes: true, guard: 27,
+  { name: 'Flat Ramp', art: 2, target: 75, can: '#B6FF3C', fuse: true, prizes: true, guard: 27,
     walls: [[9, 14, 2, 13, 'drain', null, 'spare', [3.2, 2.2]],
             [19, 26, 2, 13, 'drain', null, 'clear', [2.6, 3]],
             [29, 18, 2, 13, 'drain', null, 'smoke', [3.8, 2.4]]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 15 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 15 }] },
-  { name: 'Low Front', art: 3, target: 90, can: '#4D7CFF', fuse: true, prizes: true, guard: 27,
+  { name: 'Low Front', art: 3, target: 75, can: '#4D7CFF', fuse: true, prizes: true, guard: 27,
     walls: [[8, 2, 2, 16, 'drain', null, 'spare'],
             [2, 44, 10, 3, 'scaffold', 53]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 15 },
            { t: 'tack', fx: 0.28, fy: 0.5, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.72, fy: 0.5, dir: [1, 1], spd: 0 }] },
-  { name: 'Iron Reach', art: 4, target: 90, can: '#00FFA3', fuse: true, prizes: true, guard: 27,
+  { name: 'Iron Reach', art: 4, target: 75, can: '#00FFA3', fuse: true, prizes: true, guard: 27,
     walls: [[13, 21, 5, 6, 'window', null, 'smoke', [3.6, 2.6]],
             [23, 35, 5, 6, 'window', null, 'spare', [2.4, 2.8]]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 15 },
            { t: 'tack', fx: 0.72, fy: 0.5, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.34, fy: 0.36, dir: [1, 1], spd: 0 }] },
-  { name: 'High Beacon', art: 5, target: 90, can: '#00EAFF', fuse: true, prizes: true, guard: 27,
+  { name: 'High Beacon', art: 5, target: 76, can: '#00EAFF', fuse: true, prizes: true, guard: 27,
     walls: [[8, 2, 2, 16, 'drain', null, 'roller'],
             [2, 44, 10, 3, 'scaffold', 51]],
     crew: [{ t: 'hauler', fx: 0.2, fy: 0.5, dir: [1, 1], spd: 10 },
            { t: 'hauler', fx: 0.7, fy: 0.7, dir: [1, 1], spd: 10 }] },
-  { name: 'Dead Mark', art: 6, target: 90, can: '#9D5CFF', fuse: true, prizes: true, guard: 27,
+  { name: 'Dead Mark', art: 6, target: 75, can: '#9D5CFF', fuse: true, prizes: true, guard: 27,
     walls: [[7, 2, 2, 17, 'drain', null, 'spare'],
             [31, 37, 2, 17, 'drain', null, 'roller']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 15 },
            { t: 'dog', edge: 'bottom', at: 0.4, spd: 14 },
            { t: 'light', t0: 0.43, spd: 12, width: 1.5 }] },
-  { name: 'Grey Bay', art: 7, target: 91, can: '#B6FF3C', fuse: true, prizes: true, guard: 27,
+  { name: 'Grey Bay', art: 7, target: 76, can: '#B6FF3C', fuse: true, prizes: true, guard: 27,
     walls: [[8, 10, 2, 15, 'drain', null, 'patch'],
             [14, 28, 2, 15, 'drain', null, 'speed'],
             [25, 12, 2, 15, 'drain', null, 'patch'],
@@ -3035,74 +3188,74 @@ const LEVELS = [
            { t: 'dog', edge: 'left', at: 0.4, spd: 14 },
            { t: 'light', t0: 0.56, spd: 12, width: 1.5 }],
     pickups: [{ fx: 0.50, fy: 0.38, kind: 'smoke' }] },
-  { name: 'Thin Vent', art: 8, target: 91, can: '#4D7CFF', shape: 'arch', fuse: true, prizes: true, guard: 27,
+  { name: 'Thin Vent', art: 8, target: 76, can: '#4D7CFF', shape: 'arch', fuse: true, prizes: true, guard: 27,
     walls: [[8, 2, 2, 16, 'drain', null, 'patch'],
             [2, 44, 10, 3, 'scaffold', 59]],
     crew: [{ t: 'tack', fx: 0.66, fy: 0.66, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.5, fy: 0.72, dir: [1, 1], spd: 0 },
            { t: 'dog', edge: 'right', at: 0.5, spd: 14 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 15 }] },
-  { name: 'Copper Drift', art: 9, target: 91, can: '#00FFA3', fuse: true, prizes: true, guard: 27,
+  { name: 'Copper Drift', art: 9, target: 75, can: '#00FFA3', fuse: true, prizes: true, guard: 27,
     walls: [[13, 8, 2, 26, 'drain', null, 'speed']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 15 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 15 },
            { t: 'dog', edge: 'top', at: 0.5, spd: 14 },
            { t: 'light', t0: 0.28, spd: 12, width: 1.6 }] },
-  { name: 'Flat Shift', art: 10, target: 91, can: '#00EAFF', fuse: true, prizes: true, guard: 26,
+  { name: 'Flat Shift', art: 10, target: 76, can: '#00EAFF', fuse: true, prizes: true, guard: 26,
     walls: [[8, 2, 2, 16, 'drain', null, 'clear'],
             [2, 44, 10, 3, 'scaffold', 59]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 15 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 15 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 14 }] },
-  { name: 'Slow Trace', art: 11, target: 91, can: '#9D5CFF', fuse: true, prizes: true, guard: 26,
+  { name: 'Slow Trace', art: 11, target: 76, can: '#9D5CFF', fuse: true, prizes: true, guard: 26,
     walls: [[9, 16, 7, 9, 'window', null, 'roller'],
             [24, 31, 7, 9, 'window', null, 'patch']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 15 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 15 },
            { t: 'dog', edge: 'left', at: 0.5, spd: 14 },
            { t: 'light', t0: 0.52, spd: 12, width: 1.6 }] },
-  { name: 'Old Signal', art: 12, target: 91, can: '#B6FF3C', fuse: true, prizes: true, guard: 26,
+  { name: 'Old Signal', art: 12, target: 76, can: '#B6FF3C', fuse: true, prizes: true, guard: 26,
     walls: [[17, 25, 6, 6, 'ac', null, 'speed'],
             [17, 11, 6, 5, 'window', null, 'clear', [2.8, 2.6]]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 15 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 15 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 14 }] },
-  { name: 'Low Fall', art: 13, target: 91, can: '#4D7CFF', fuse: true, prizes: true, guard: 26,
+  { name: 'Low Fall', art: 13, target: 76, can: '#4D7CFF', fuse: true, prizes: true, guard: 26,
     walls: [[7, 2, 2, 17, 'drain', null, 'patch'],
             [31, 37, 2, 17, 'drain', null, 'smoke']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 15 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 15 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 14 }] },
-  { name: 'Dry Round', art: 14, target: 91, can: '#00FFA3', fuse: true, prizes: true, guard: 26,
+  { name: 'Dry Round', art: 14, target: 76, can: '#00FFA3', fuse: true, prizes: true, guard: 26,
     walls: [[17, 13, 5, 6, 'ac', null, 'smoke'],
             [18, 37, 5, 6, 'ac', null, 'spare']],
     crew: [{ t: 'hauler', fx: 0.2, fy: 0.5, dir: [-1, -1], spd: 10 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 15 }] },
-  { name: 'Wide Crack', art: 15, target: 91, can: '#00EAFF', shape: 'circle', fuse: true, prizes: true, guard: 26,
+  { name: 'Wide Crack', art: 15, target: 76, can: '#00EAFF', shape: 'circle', fuse: true, prizes: true, guard: 26,
     walls: [[7, 2, 2, 17, 'drain', null, 'clear'],
             [31, 37, 2, 17, 'drain', null, 'speed']],
     crew: [{ t: 'wasp', fx: 0.7, fy: 0.7, dir: [-1, 1], spd: 21 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 15 },
            { t: 'light', t0: 0.54, spd: 12, width: 1.6 }] },
-  { name: 'Loud Back', art: 16, target: 91, can: '#9D5CFF', fuse: true, prizes: true, guard: 26,
+  { name: 'Loud Back', art: 16, target: 76, can: '#9D5CFF', fuse: true, prizes: true, guard: 26,
     walls: [[17, 25, 6, 6, 'ac', null, 'clear']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 15 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 15 },
            { t: 'dog', edge: 'right', at: 0.5, spd: 14 },
            { t: 'light', t0: 0.64, spd: 12, width: 1.6 }] },
-  { name: 'Iron Block', art: 17, target: 91, can: '#B6FF3C', fuse: true, prizes: true, guard: 26,
+  { name: 'Iron Block', art: 17, target: 76, can: '#B6FF3C', fuse: true, prizes: true, guard: 26,
     walls: [[17, 13, 5, 6, 'ac', null, 'patch'],
             [18, 37, 5, 6, 'ac', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 15 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 15 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 14 }] },
-  { name: 'Black Beacon', art: 18, target: 91, can: '#4D7CFF', fuse: true, prizes: true, guard: 26,
+  { name: 'Black Beacon', art: 18, target: 76, can: '#4D7CFF', fuse: true, prizes: true, guard: 26,
     walls: [[17, 13, 5, 6, 'ac', null, 'patch'],
             [18, 37, 5, 6, 'ac', null, 'speed']],
     crew: [{ t: 'hauler', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 10 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 15 }],
     pickups: [{ fx: 0.50, fy: 0.62, kind: 'roller' }] },
-  { name: 'Deep Block', art: 19, target: 91, can: '#00FFA3', fuse: true, prizes: true, guard: 26,
+  { name: 'Deep Block', art: 19, target: 76, can: '#00FFA3', fuse: true, prizes: true, guard: 26,
     walls: [[9, 16, 7, 9, 'window', null, 'clear'],
             [24, 31, 7, 9, 'window', null, 'patch']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 15 },
@@ -3111,30 +3264,30 @@ const LEVELS = [
            { t: 'tack', fx: 0.34, fy: 0.36, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.66, fy: 0.36, dir: [1, 1], spd: 0 }],
     pickups: [{ fx: 0.50, fy: 0.58, kind: 'smoke' }] },
-  { name: 'First Ledge', art: 20, target: 91, can: '#00EAFF', fuse: true, prizes: true, guard: 26,
+  { name: 'First Ledge', art: 20, target: 76, can: '#00EAFF', fuse: true, prizes: true, guard: 26,
     walls: [[13, 8, 2, 26, 'drain', null, 'speed']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 15 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 15 },
            { t: 'light', t0: 0.37, spd: 13, width: 1.6 }] },
-  { name: 'Iron Sill', art: 21, target: 91, can: '#9D5CFF', fuse: true, prizes: true, guard: 25,
+  { name: 'Iron Sill', art: 21, target: 76, can: '#9D5CFF', fuse: true, prizes: true, guard: 25,
     walls: [[17, 13, 5, 6, 'ac', null, 'speed'],
             [18, 37, 5, 6, 'ac', null, 'clear']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 15 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 15 },
            { t: 'dog', edge: 'top', at: 0.5, spd: 14 },
            { t: 'light', t0: 0.28, spd: 12, width: 1.6 }] },
-  { name: 'Soft Mark', art: 22, target: 91, can: '#B6FF3C', fuse: true, prizes: true, guard: 25,
+  { name: 'Soft Mark', art: 22, target: 76, can: '#B6FF3C', fuse: true, prizes: true, guard: 25,
     walls: [[7, 2, 2, 17, 'drain', null, 'patch'],
             [31, 37, 2, 17, 'drain', null, 'speed']],
     crew: [{ t: 'hauler', fx: 0.5, fy: 0.8, dir: [-1, -1], spd: 10 },
            { t: 'hauler', fx: 0.3, fy: 0.24, dir: [-1, -1], spd: 10 }] },
-  { name: 'Copper Break', art: 23, target: 91, can: '#4D7CFF', fuse: true, prizes: true, guard: 25,
+  { name: 'Copper Break', art: 23, target: 76, can: '#4D7CFF', fuse: true, prizes: true, guard: 25,
     walls: [[8, 2, 2, 16, 'drain', null, 'speed'],
             [2, 44, 10, 3, 'scaffold', 69]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 15 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 15 },
            { t: 'light', t0: 0.73, spd: 13, width: 1.6 }] },
-  { name: 'Low Pipe', art: 24, target: 91, can: '#00FFA3', fuse: true, prizes: true, guard: 25,
+  { name: 'Low Pipe', art: 24, target: 76, can: '#00FFA3', fuse: true, prizes: true, guard: 25,
     walls: [[17, 25, 6, 6, 'ac', null, 'spare'],
             [17, 11, 6, 5, 'window', null, 'spare', [2.8, 2.6]]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 15 },
@@ -3142,7 +3295,7 @@ const LEVELS = [
            { t: 'dog', edge: 'right', at: 0.5, spd: 14 },
            { t: 'light', t0: 0.64, spd: 12, width: 1.6 }],
     pickups: [{ fx: 0.50, fy: 0.50, kind: 'clear' }] },
-  { name: 'Cold Store', art: 25, target: 91, can: '#00EAFF', fuse: true, prizes: true, guard: 25,
+  { name: 'Cold Store', art: 25, target: 76, can: '#00EAFF', fuse: true, prizes: true, guard: 25,
     walls: [[2, 11, 9, 3, 'pipe', null, 'smoke'],
             [29, 21, 9, 3, 'pipe', null, 'patch'],
             [2, 33, 9, 3, 'pipe', null, 'roller'],
@@ -3150,7 +3303,7 @@ const LEVELS = [
     crew: [{ t: 'hauler', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 10 },
            { t: 'wasp', fx: 0.76, fy: 0.26, dir: [1, -1], spd: 21 },
            { t: 'tack', fx: 0.5, fy: 0.28, dir: [1, 1], spd: 0 }] },
-  { name: 'Black Crack', art: 26, target: 91, can: '#9D5CFF', fuse: true, prizes: true, guard: 25,
+  { name: 'Black Crack', art: 26, target: 76, can: '#9D5CFF', fuse: true, prizes: true, guard: 25,
     walls: [[9, 14, 2, 13, 'drain', null, 'patch', [3.2, 2.2]],
             [19, 26, 2, 13, 'drain', null, 'speed', [2.6, 3]],
             [29, 18, 2, 13, 'drain', null, 'clear', [3.8, 2.4]]],
@@ -3158,13 +3311,13 @@ const LEVELS = [
            { t: 'tack', fx: 0.72, fy: 0.5, dir: [1, 1], spd: 0 },
            { t: 'dog', edge: 'bottom', at: 0.5, spd: 14 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 15 }] },
-  { name: 'Black Lamp', art: 27, target: 91, can: '#B6FF3C', fuse: true, prizes: true, guard: 25,
+  { name: 'Black Lamp', art: 27, target: 76, can: '#B6FF3C', fuse: true, prizes: true, guard: 25,
     walls: [[8, 2, 2, 16, 'drain', null, 'smoke'],
             [2, 44, 10, 3, 'scaffold', 60]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 15 },
            { t: 'dog', edge: 'left', at: 0.4, spd: 14 },
            { t: 'light', t0: 0.56, spd: 12, width: 1.5 }] },
-  { name: 'Soft Face', art: 28, target: 91, can: '#4D7CFF', fuse: true, prizes: true, guard: 25,
+  { name: 'Soft Face', art: 28, target: 76, can: '#4D7CFF', fuse: true, prizes: true, guard: 25,
     walls: [[12, 17, 5, 6, 'window', null, 'smoke'],
             [23, 17, 5, 6, 'window', null, 'spare'],
             [12, 33, 5, 6, 'window', null, 'patch'],
@@ -3172,38 +3325,38 @@ const LEVELS = [
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 15 },
            { t: 'dog', edge: 'right', at: 0.4, spd: 14 },
            { t: 'light', t0: 0.69, spd: 12, width: 1.5 }] },
-  { name: 'Black Gate', art: 29, target: 91, can: '#00FFA3', shape: 'ell', fuse: true, prizes: true, guard: 25,
+  { name: 'Black Gate', art: 29, target: 76, can: '#00FFA3', shape: 'ell', fuse: true, prizes: true, guard: 25,
     walls: [[17, 25, 6, 6, 'ac', null, 'smoke']],
     crew: [{ t: 'tack', fx: 0.34, fy: 0.36, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.34, fy: 0.66, dir: [1, 1], spd: 0 },
            { t: 'dog', edge: 'top', at: 0.5, spd: 14 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 15 }] },
-  { name: 'Soft Side', art: 30, target: 91, can: '#00EAFF', fuse: true, prizes: true, guard: 25,
+  { name: 'Soft Side', art: 30, target: 76, can: '#00EAFF', fuse: true, prizes: true, guard: 25,
     walls: [[8, 6, 2, 15, 'drain', null, 'speed'],
             [30, 6, 2, 15, 'drain', null, 'patch'],
             [2, 30, 12, 3, 'scaffold']],
     crew: [{ t: 'hauler', fx: 0.5, fy: 0.18, dir: [-1, -1], spd: 10 },
            { t: 'wasp', fx: 0.5, fy: 0.46, dir: [-1, 1], spd: 21 },
            { t: 'tack', fx: 0.66, fy: 0.36, dir: [1, 1], spd: 0 }] },
-  { name: 'Slow Wall', art: 31, target: 91, can: '#9D5CFF', fuse: true, prizes: true, guard: 25,
+  { name: 'Slow Wall', art: 31, target: 76, can: '#9D5CFF', fuse: true, prizes: true, guard: 25,
     walls: [[13, 8, 2, 26, 'drain', null, 'clear']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 15 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 15 },
            { t: 'dog', edge: 'left', at: 0.5, spd: 14 },
            { t: 'light', t0: 0.52, spd: 12, width: 1.6 }] },
-  { name: 'Dry Duct', art: 32, target: 91, can: '#B6FF3C', shape: 'arch', fuse: true, prizes: true, guard: 25,
+  { name: 'Dry Duct', art: 32, target: 76, can: '#B6FF3C', shape: 'arch', fuse: true, prizes: true, guard: 25,
     walls: [[13, 21, 5, 6, 'window', null, 'clear', [3.6, 2.6]],
             [23, 35, 5, 6, 'window', null, 'speed', [2.4, 2.8]]],
     crew: [{ t: 'dog', edge: 'right', at: 0.5, spd: 15 }],
     pickups: [{ fx: 0.50, fy: 0.50, kind: 'roller' }] },
-  { name: 'Slow Side', art: 33, target: 91, can: '#4D7CFF', fuse: true, prizes: true, guard: 24,
+  { name: 'Slow Side', art: 33, target: 76, can: '#4D7CFF', fuse: true, prizes: true, guard: 24,
     walls: [[13, 21, 5, 6, 'window', null, 'clear', [3.6, 2.6]],
             [23, 35, 5, 6, 'window', null, 'speed', [2.4, 2.8]]],
     crew: [{ t: 'tack', fx: 0.5, fy: 0.28, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.28, fy: 0.5, dir: [1, 1], spd: 0 },
            { t: 'dog', edge: 'top', at: 0.5, spd: 14 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 15 }] },
-  { name: 'White Bend', art: 34, target: 91, can: '#00FFA3', fuse: true, prizes: true, guard: 24,
+  { name: 'White Bend', art: 34, target: 75, can: '#00FFA3', fuse: true, prizes: true, guard: 24,
     walls: [[17, 13, 5, 6, 'ac', null, 'spare'],
             [18, 37, 5, 6, 'ac', null, 'speed']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 15 },
@@ -3212,7 +3365,7 @@ const LEVELS = [
            { t: 'tack', fx: 0.72, fy: 0.5, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.34, fy: 0.36, dir: [1, 1], spd: 0 }],
     pickups: [{ fx: 0.50, fy: 0.66, kind: 'speed' }] },
-  { name: 'Green Pass', art: 35, target: 92, can: '#00EAFF', fuse: true, prizes: true, guard: 24,
+  { name: 'Green Pass', art: 35, target: 76, can: '#00EAFF', fuse: true, prizes: true, guard: 24,
     walls: [[2, 11, 9, 3, 'pipe', null, 'smoke'],
             [29, 21, 9, 3, 'pipe', null, 'spare'],
             [2, 33, 9, 3, 'pipe', null, 'patch'],
@@ -3220,13 +3373,13 @@ const LEVELS = [
     crew: [{ t: 'wasp', fx: 0.76, fy: 0.26, dir: [-1, 1], spd: 21 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 15 },
            { t: 'light', t0: 0.54, spd: 12, width: 1.6 }] },
-  { name: 'Iron Hold', art: 36, target: 92, can: '#9D5CFF', fuse: true, prizes: true, guard: 24,
+  { name: 'Iron Hold', art: 36, target: 76, can: '#9D5CFF', fuse: true, prizes: true, guard: 24,
     walls: [[13, 8, 2, 26, 'drain', null, 'roller']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 15 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 15 },
            { t: 'dog', edge: 'right', at: 0.5, spd: 14 },
            { t: 'light', t0: 0.64, spd: 12, width: 1.6 }] },
-  { name: 'Late Rail', art: 37, target: 92, can: '#B6FF3C', fuse: true, prizes: true, guard: 24,
+  { name: 'Late Rail', art: 37, target: 76, can: '#B6FF3C', fuse: true, prizes: true, guard: 24,
     walls: [[7, 2, 2, 13, 'drain', null, 'clear'],
             [31, 41, 2, 13, 'drain', null, 'clear'],
             [7, 41, 2, 13, 'drain', null, 'roller'],
@@ -3235,7 +3388,7 @@ const LEVELS = [
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 15 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 15 },
            { t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 14 }] },
-  { name: 'Grey Seam', art: 38, target: 92, can: '#4D7CFF', fuse: true, prizes: true, guard: 24,
+  { name: 'Grey Seam', art: 38, target: 76, can: '#4D7CFF', fuse: true, prizes: true, guard: 24,
     walls: [[12, 17, 5, 6, 'window', null, 'clear'],
             [23, 17, 5, 6, 'window', null, 'clear'],
             [12, 33, 5, 6, 'window', null, 'clear'],
@@ -3244,13 +3397,13 @@ const LEVELS = [
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 15 },
            { t: 'dog', edge: 'bottom', at: 0.5, spd: 14 },
            { t: 'light', t0: 0.4, spd: 12, width: 1.6 }] },
-  { name: 'Gold Hold', art: 39, target: 92, can: '#00FFA3', fuse: true, guard: 24,
+  { name: 'Gold Hold', art: 39, target: 76, can: '#00FFA3', fuse: true, guard: 24,
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 15 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 15 },
            { t: 'dog', edge: 'left', at: 0.5, spd: 14 },
            { t: 'light', t0: 0.52, spd: 12, width: 1.6 }],
     pickups: [{ fx: 0.50, fy: 0.44, kind: 'spare' }] },
-  { name: 'Cold Ember', art: 40, target: 92, can: '#00EAFF', fuse: true, prizes: true, guard: 24,
+  { name: 'Cold Ember', art: 40, target: 76, can: '#00EAFF', fuse: true, prizes: true, guard: 24,
     walls: [[8, 6, 2, 15, 'drain', null, 'roller'],
             [30, 6, 2, 15, 'drain', null, 'smoke'],
             [2, 30, 12, 3, 'scaffold']],
@@ -3259,13 +3412,13 @@ const LEVELS = [
            { t: 'tack', fx: 0.5, fy: 0.28, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.5, fy: 0.72, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.28, fy: 0.5, dir: [1, 1], spd: 0 }] },
-  { name: 'Near Face', art: 41, target: 92, can: '#9D5CFF', fuse: true, prizes: true, guard: 24,
+  { name: 'Near Face', art: 41, target: 76, can: '#9D5CFF', fuse: true, prizes: true, guard: 24,
     walls: [[13, 8, 2, 26, 'drain', null, 'smoke']],
     crew: [{ t: 'tack', fx: 0.5, fy: 0.28, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.28, fy: 0.5, dir: [1, 1], spd: 0 },
            { t: 'dog', edge: 'top', at: 0.5, spd: 14 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 15 }] },
-  { name: 'New Span', art: 42, target: 92, can: '#B6FF3C', fuse: true, prizes: true, guard: 24,
+  { name: 'New Span', art: 42, target: 76, can: '#B6FF3C', fuse: true, prizes: true, guard: 24,
     walls: [[2, 11, 9, 3, 'pipe', null, 'smoke'],
             [29, 21, 9, 3, 'pipe', null, 'speed'],
             [2, 33, 9, 3, 'pipe', null, 'roller'],
@@ -3273,7 +3426,7 @@ const LEVELS = [
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 15 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 15 },
            { t: 'light', t0: 0.61, spd: 13, width: 1.6 }] },
-  { name: 'Far Gate', art: 43, target: 92, can: '#4D7CFF', fuse: true, prizes: true, guard: 24,
+  { name: 'Far Gate', art: 43, target: 76, can: '#4D7CFF', fuse: true, prizes: true, guard: 24,
     walls: [[12, 17, 5, 6, 'window', null, 'smoke'],
             [23, 17, 5, 6, 'window', null, 'speed'],
             [12, 33, 5, 6, 'window', null, 'speed'],
@@ -3281,7 +3434,7 @@ const LEVELS = [
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 15 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 15 },
            { t: 'light', t0: 0.73, spd: 13, width: 1.6 }] },
-  { name: 'Brick Arch', art: 44, target: 92, can: '#00FFA3', fuse: true, prizes: true, guard: 23,
+  { name: 'Brick Arch', art: 44, target: 76, can: '#00FFA3', fuse: true, prizes: true, guard: 23,
     walls: [[8, 10, 2, 15, 'drain', null, 'patch'],
             [14, 28, 2, 15, 'drain', null, 'spare'],
             [25, 12, 2, 15, 'drain', null, 'speed'],
@@ -3290,7 +3443,7 @@ const LEVELS = [
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 15 },
            { t: 'dog', edge: 'right', at: 0.5, spd: 14 },
            { t: 'light', t0: 0.64, spd: 12, width: 1.6 }] },
-  { name: 'Grey Turn', art: 45, target: 92, can: '#00EAFF', fuse: true, prizes: true, guard: 23,
+  { name: 'Grey Turn', art: 45, target: 76, can: '#00EAFF', fuse: true, prizes: true, guard: 23,
     walls: [[9, 14, 2, 13, 'drain', null, 'roller', [3.2, 2.2]],
             [19, 26, 2, 13, 'drain', null, 'spare', [2.6, 3]],
             [29, 18, 2, 13, 'drain', null, 'clear', [3.8, 2.4]]],
@@ -3299,7 +3452,7 @@ const LEVELS = [
            { t: 'dog', edge: 'top', at: 0.5, spd: 14 },
            { t: 'drone', fx: 0.7, fy: 0.7, dir: [-1, -1], spd: 15 }],
     pickups: [{ fx: 0.50, fy: 0.32, kind: 'smoke' }] },
-  { name: 'Late Signal', art: 46, target: 92, can: '#9D5CFF', shape: 'arch', fuse: true, prizes: true, guard: 23,
+  { name: 'Late Signal', art: 46, target: 76, can: '#9D5CFF', shape: 'arch', fuse: true, prizes: true, guard: 23,
     walls: [[7, 2, 2, 13, 'drain', null, 'patch'],
             [31, 41, 2, 13, 'drain', null, 'smoke'],
             [7, 41, 2, 13, 'drain', null, 'speed'],
@@ -3310,13 +3463,13 @@ const LEVELS = [
            { t: 'tack', fx: 0.34, fy: 0.66, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.66, fy: 0.66, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.5, fy: 0.28, dir: [1, 1], spd: 0 }] },
-  { name: 'Copper Landing', art: 47, target: 92, can: '#B6FF3C', fuse: true, prizes: true, guard: 23,
+  { name: 'Copper Landing', art: 47, target: 76, can: '#B6FF3C', fuse: true, prizes: true, guard: 23,
     walls: [[17, 25, 6, 6, 'ac', null, 'smoke'],
             [17, 11, 6, 5, 'window', null, 'roller', [2.8, 2.6]]],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 15 },
            { t: 'dog', edge: 'left', at: 0.4, spd: 14 },
            { t: 'light', t0: 0.56, spd: 12, width: 1.5 }] },
-  { name: 'Slow Front', art: 48, target: 92, can: '#4D7CFF', fuse: true, prizes: true, guard: 23,
+  { name: 'Slow Front', art: 48, target: 76, can: '#4D7CFF', fuse: true, prizes: true, guard: 23,
     walls: [[9, 16, 7, 9, 'window', null, 'spare'],
             [24, 31, 7, 9, 'window', null, 'spare']],
     crew: [{ t: 'drone', fx: 0.3, fy: 0.24, dir: [1, 1], spd: 15 },
@@ -3325,7 +3478,7 @@ const LEVELS = [
            { t: 'tack', fx: 0.5, fy: 0.72, dir: [1, 1], spd: 0 },
            { t: 'tack', fx: 0.28, fy: 0.5, dir: [1, 1], spd: 0 }] },
   /* 500  Chapter 10's warden, tier 10. */
-  { name: 'Deep Ladder', art: 49, target: 92, can: '#00FFA3', fuse: true, prizes: true, guard: 23, bossTier: 10,
+  { name: 'Deep Ladder', art: 49, target: 76, can: '#00FFA3', fuse: true, prizes: true, guard: 23, bossTier: 10,
     walls: [[7, 2, 2, 15, 'drain', null, 'clear'],
             [31, 39, 2, 15, 'drain', null, 'patch']],
     crew: [{ t: 'drone', fx: 0.5, fy: 0.46, dir: [1, 1], spd: 12, boss: true },
@@ -3415,8 +3568,8 @@ const BRIEFS = {
     what: 'Its draft blows out a spark that is running down your line.',
     act: 'The one fixture you run toward instead of around.' }],
   44: [{ id: 'dog', title: 'THE DOG', glyph: 'dog',
-    what: 'It runs on ground you already hold, and it catches YOU -- not your line. Going home stops being free.',
-    act: 'It stiffens and barks before it sprints. That tell is the whole counterplay: move before it finishes the bark.' }],
+    what: 'It runs on ground you already hold and bites your line where it leaves that ground. No spark, no race -- a bite is a heart.',
+    act: 'It stiffens and barks before it sprints. Start your cut far from it, or move before it finishes the bark.' }],
   59: [{ id: 'prize', title: 'FENCE IT IN', glyph: 'prize',
     what: 'A fixture is a target, not only a wall. A dashed gift-coloured fence means it is worth taking.',
     act: 'Close a shape all the way around one and it bursts, pays a power-up, and hands you the picture underneath.' }],
@@ -3650,6 +3803,7 @@ function mapPath(from, count) {
 
 
 const DIRS4 = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+const DIRS8 = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
 
 /**
  * The SAME shapes as real geometry. The mask above stays cell-based because the mechanics are
@@ -3814,7 +3968,8 @@ const BLANK_SAVE = () => ({ maxLevel: 0, level: 0, cans: 0, marks: {}, best: {},
   daily: { last: '', streak: 0, n: 0 },
   // the structure around the game: claimed stage chests, claimed achievements, per-mode depth,
   // lifetime counters no single board can hold, and what the writer is wearing
-  stages: {}, achs: {}, modes: {}, flags: {}, skins: { default: 1 }, skin: 'default' });
+  stages: {}, achs: {}, modes: {}, flags: {}, skins: { default: 1 }, skin: 'default',
+  rig: BLANK_RIG() });
 
 /* v2 carries marks, best coverage and the wallet. v1 carried two numbers, and a player who
    has been here since then must never be sent back to the start — so a missing v2 reads v1
@@ -3846,6 +4001,7 @@ function readSave() {
       flags: (o.flags && typeof o.flags === 'object') ? o.flags : {},
       skins: (o.skins && typeof o.skins === 'object') ? { ...o.skins, default: 1 } : { default: 1 },
       skin: typeof o.skin === 'string' ? o.skin : 'default',
+      rig: readRig(o.rig),
     };
   } catch { return BLANK_SAVE(); }
 }
@@ -3875,6 +4031,15 @@ function writeSave(patch) {
     flags: { ...prev.flags },
     skins: { ...prev.skins, default: 1 },
     skin: patch.skin || prev.skin || 'default',
+    /* A FITTED PART IS PROGRESS, so it obeys the same rule marks do: a tier can only ever go
+       up, whatever is passed in. A save that could lose a part the player paid cans for is a
+       save that can take their money, and the monotonic rule exists for exactly that. */
+    rig: (() => {
+      const a = readRig(prev.rig), b = readRig(patch.rig || {});
+      const out = {};
+      for (const k of Object.keys(a)) out[k] = Math.max(a[k], b[k]);
+      return out;
+    })(),
   };
   if (patch.claimStage != null) next.stages[String(patch.claimStage)] = 1;
   if (patch.claimAch) next.achs[patch.claimAch] = 1;
@@ -4606,6 +4771,9 @@ const PICKUP_TEXT = {
   patch: ['RESEAL', 'Your cover is full again'],
   sweep: ['CLEAN SWEEP', 'Every fixture fenced \u2014 heart and shield'],
   uncovered: ['COVER GONE', 'Ground you already hold is not safe any more'],
+  // Both of these were silent, and a line that vanishes with no word on screen reads as a bug.
+  severed: ['LINE CUT', 'It burned to your anchor. Ground lost, hearts kept'],
+  freehit: ['FREE HIT', 'On the house. The next one costs a heart'],
   clear: ['PURGE', 'Every drone on the board, gone'],
   speed: ['OVERCLOCK', 'You cut half again as fast for the rest of the sector'],
   spike: ['SPIKE', 'Kills the marked body outright \u2014 the sector ends there'],
@@ -4830,11 +4998,13 @@ function buildLevel(levelIdx) {
   // Threat identity lives on the ENEMY, not the level: the moment one board carries a live
   // drone and a free-hit dog, a per-level flag cannot express it.
   let droneN = 0;
-  const enemies = crewOf(L).map((b, i) => {
+  const enemies = promoteCrew(topUpCrew(crewOf(L), levelIdx, L, !!BRIEF_BY_ID_DROP[levelIdx]
+    || !!(BRIEFS[levelIdx] && BRIEFS[levelIdx].length)), levelIdx).map((b, i) => {
     const e = {
       t: b.t || 'drone',
       verb: b.verb || ({
         drone: 'drift', hauler: 'drift', wasp: 'dart', tack: 'still', dog: 'lap', light: 'sweep',
+        mite: 'dart', slug: 'drift', ember: 'drift',
       })[b.t || 'drone'],
       spd: b.spd ?? b.speed ?? L.espeed ?? 8,
       harm: b.harmless === true ? false : !L.harmless,
@@ -4844,7 +5014,7 @@ function buildLevel(levelIdx) {
       // unless the level says so, so a lucky cut can never end a level by accident.
       main: b.main === true, boss: b.boss === true, outside: false,
       rad: b.boss === true ? BOSS_R0 + Math.max(0, (L.bossTier || 1) - 1) * BOSS_TIER_R
-        : (b.t === 'hauler' ? HAULER_R : 0),
+        : (b.t === 'hauler' ? HAULER_R : (VARIANT[b.t] ? VARIANT[b.t].rad : 0)),
       // Kept, because the shrink curve has to know where this warden STARTED, not where every
       // warden starts.
       rad0: b.boss === true ? BOSS_R0 + Math.max(0, (L.bossTier || 1) - 1) * BOSS_TIER_R : 0,
@@ -4907,8 +5077,40 @@ function buildLevel(levelIdx) {
   // already own and a beam is not a body, and it is the one enemy that can never be fenced in.
   // VERB_SEEDS stays the authority on which bodies are "in the field" at all — a dog laps the
   // boundary and a beam is not a body, so neither can ever be the marker or be fenced in.
-  const outsider = enemies.find((e) => e.boss) || enemies.find((e) => e.seeds === 'body');
-  if (outsider) outsider.outside = true;
+  /* WHO MAY HOLD GROUND: the steady bodies, never the darting ones. MEASURED on board 270: a
+     mite promoted to holder -- a body that crosses the board in under two seconds AND decides
+     ownership -- slipped into every pocket before it could be sealed, and a bot that was never
+     once touched on a cut stood on the rail for eighty seconds finding nothing it could take.
+     Volfied's split is the right one and it also reads: the big bracketed bodies hold the field,
+     the small fast ones hunt your line. A dart is only ever seated when nothing else can be. */
+  const canHold = (e) => e.seeds === 'body' && e.verb !== 'dart';
+  const outsider = enemies.find((e) => e.boss) || enemies.find(canHold)
+    || enemies.find((e) => e.seeds === 'body');
+  if (outsider) { outsider.outside = true; outsider.holds = true; }
+
+  /* THE REST OF THE HOLDERS, picked FARTHEST-APART-FIRST. Which bodies hold is not cosmetic:
+     three holders sitting in one corner are one holder, and the five-second cut comes straight
+     back. The boss (or the marker) is the first seat, and every further seat goes to whichever
+     remaining body is furthest from the ones already chosen -- so the board opens with its
+     holders spread across it, and driftStep keeps them that way. */
+  const bodies = enemies.filter((e) => e.seeds === 'body');
+  const wantHolders = holdersFor(levelIdx, bodies.length, L.bossTier || 0);
+  const seats = bodies.filter(canHold);
+  const held = enemies.filter((e) => e.holds);
+  while (held.length < wantHolders) {
+    let pick = null, bestD = -1;
+    for (const e of seats) {
+      if (e.holds) continue;
+      let d = 1e9;
+      for (const h of held) d = Math.min(d, (e.x - h.x) ** 2 + (e.y - h.y) ** 2);
+      if (!held.length) d = 0;
+      if (d > bestD) { bestD = d; pick = e; }
+    }
+    if (!pick) break;
+    pick.holds = true; held.push(pick);
+  }
+  // The body the rule needs it to have. A warden already has a bigger one and keeps it.
+  for (const e of held) e.rad = Math.max(e.rad, HOLD_R);
 
   const pickups = (L.pickups || []).map((pk) => {
     const at = freeCell(BORDER + pk.fx * (GW - BORDER * 2), BORDER + pk.fy * (GH - BORDER * 2));
@@ -5003,7 +5205,11 @@ function buildLevel(levelIdx) {
     // The cover. guardMax 0 means the level never asked for it and painted ground stays
     // unconditionally safe — every level authored before this rule existed still plays the
     // way it was tuned.
-    guard: L.guard || 0, guardMax: L.guard || 0, guardOut: false, guardWarned: false,
+    /* x1.5, because every authored cover was tuned against a sector that ended in five
+       seconds. A sector now runs 30 to 100, and the cover is there to punish standing still,
+       not to put a clock on a player who is working the board. */
+    guard: (L.guard || 0) * COVER_SCALE, guardMax: (L.guard || 0) * COVER_SCALE,
+    guardOut: false, guardWarned: false,
     mains: enemies.filter((e) => e.main).length, splitWin: false, spikeWin: false, swept: false, caught: 0,
     puffs: [], smokeT: 0, heartPop: 0,
     fuseT: 0, fuseLen: -1, fuseCued: false, sparks: [],
@@ -5420,6 +5626,12 @@ export default function FoilCut() {
   const [armed, setArmed] = useState({ shield: false, cover: false });
   const armedRef = useRef(armed);
   useEffect(() => { armedRef.current = armed; }, [armed]);
+  /* THE SHIP. `rig` is what the hangar renders and `rakeRef` is what the pointer handler reads:
+     the handler is installed once and must not be torn down and rebuilt every time the wallet
+     changes, so the one fact it needs -- may this gesture be a diagonal -- lives on a ref. */
+  const [rig, setRig] = useState(() => readRig(readSave().rig));
+  const rakeRef = useRef(false);
+  useEffect(() => { rakeRef.current = rigEffects(rig).diagonals; }, [rig]);
   const [adOverlay, setAdOverlay] = useState(null);
   // Opening a forty-stop route at the top and asking the player to find themselves is the one
   // thing a map can do worse than a grid.
@@ -5698,6 +5910,7 @@ export default function FoilCut() {
     if (r.targetScale) s.L = { ...s.L, target: Math.round(s.L.target * r.targetScale) };
     if (r.guard != null) { s.guardMax = r.guard; s.guard = r.guard; }
     if (r.noPatch) s.patchUsed = true;          // the cover IS the clock in Rush; nothing refills it
+    s.rushClock = !!r.clock;                    // ...and it runs while you cut, and seals pay none back
     if (r.seals != null) { s.sealsLeft = r.seals; s.sealsMax = r.seals; }
     s.mode = mode;
     return s;
@@ -6121,6 +6334,15 @@ export default function FoilCut() {
 
     // BOOSTS, spent the moment the board opens rather than at the moment they are armed —
     // a player who arms a shield and then backs out of the level has not bought anything.
+    /* THE RIG, applied once, at the only moment a board's numbers are still being decided.
+       Everything the hangar sells lands here or is read live from s.rig, so there is exactly
+       one place to look for "why is this board different from the authored one". */
+    const rig = rigEffects(readSave().rig);
+    s.rig = rig;
+    s.hearts += rig.hearts;
+    if (rig.shields) s.shield = 1;
+    s.wardLeft = rig.shieldRegrows ? 1 : 0;
+
     const use = armedRef.current;
     if (use.shield || use.cover) {
       let spend = 0;
@@ -6149,7 +6371,7 @@ export default function FoilCut() {
     bakeFixtures(s, gfxRef.current);
 
     setHud({
-      pct: 0, target: s.L.target, hearts: 3, level: idx, phase: 'peek', reveal: false,
+      pct: 0, target: s.L.target, hearts: s.hearts, level: idx, phase: 'peek', reveal: false,
       split: false, spike: false, mark: 0, pay: 0, paid: false, swept: false, caught: 0,
       revived: false, patched: false, guardOut: false, brief: null, daily: false, streak: 0, maxLevel: readSave().maxLevel,
     });
@@ -6465,7 +6687,7 @@ export default function FoilCut() {
       // can never be removed, only squeezed, and removing it would end the level by accident.
       let k = 0, gone = 0;
       for (const e of s.enemies) {
-        if (e.outside || e.seeds !== 'body') { s.enemies[k++] = e; continue; }
+        if (e.holds || e.seeds !== 'body') { s.enemies[k++] = e; continue; }
         s.puffs.push({ x: e.x, y: e.y, t: 0, kind: 'caught' });
         if (s.puffs.length > 8) s.puffs.shift();
         gone++;
@@ -6672,6 +6894,14 @@ export default function FoilCut() {
 
     const marker = s.enemies.find((e) => e.outside);
     const markerAt = marker ? heal(marker) : -1;
+    // Every body that holds territory, healed the same way. A holder standing on ground the cut
+    // just took belongs to no room, and an unhealed holder is a holder that stopped holding.
+    const holdAt = [];
+    for (const e of s.enemies) {
+      if (!e.holds || e === marker) continue;
+      const at = heal(e);
+      if (at >= 0) holdAt.push(at);
+    }
 
     // One component pass over everything still open. It answers both questions at once: which
     // region is the outside, and whether the marked pair ended up in different rooms.
@@ -6712,11 +6942,20 @@ export default function FoilCut() {
       // Nothing but the line itself changes hands. Both bodies stay where they are, in the two
       // rooms the player just built for them, and the piece is over.
       for (let i = 0; i < GW * GH; i++) if (s.grid[i] === EMPTY) seen[i] = 1;
-    } else if (markerAt >= 0) {
-      const out = comp[markerAt];
+    } else if (markerAt >= 0 || holdAt.length) {
+      /* THE WILD IS EVERY ROOM THAT STILL HOLDS SOMEBODY. With one holder this is the old
+         single-outside rule exactly, which is why the first block plays as it always did. With
+         three it is the game: a lazy rail-to-rail line leaves a holder on each side of itself
+         and pays nothing but the ribbon it walked, and the board has to be taken in bites. */
+      const wild = new Set();
+      if (markerAt >= 0) wild.add(comp[markerAt]);
+      for (const at of holdAt) wild.add(comp[at]);
+      const out = markerAt >= 0 ? comp[markerAt] : -1;
       let room = 0;
       for (let i = 0; i < GW * GH; i++) {
-        if (s.grid[i] === EMPTY && comp[i] === out) { seen[i] = 1; room++; }
+        if (s.grid[i] !== EMPTY || !wild.has(comp[i])) continue;
+        seen[i] = 1;
+        if (comp[i] === out) room++;
       }
       s.bossRoom = room;
       // A boxed-in warden is a smaller warden, and at the bottom of that curve nothing on the
@@ -6770,9 +7009,16 @@ export default function FoilCut() {
 
     s.trail = []; s.corners = []; s.cutting = false; s.cutOrigin = null;
     s.pending = null;                            // no buffered turn survives a seal
+    s.arcNext = null;                            // nor a half-finished chamfer
     s.lastTrailDir = null;
     s.claimed += gained;
     s.pct = Math.min(100, (s.claimed / s.interior) * 100);
+    // A seal buys cover back: 0.6s for every percent it paid. Once the cover is GONE only the
+    // patch restores it, so the drop keeps the job it was designed for.
+    if (s.guardMax > 0 && !s.guardOut && !s.rushClock) {
+      s.guard = Math.min(s.guardMax, s.guard + COVER_REFUND * (gained / s.interior) * 100);
+      if (s.guard > GUARD_WARN) s.guardWarned = false;
+    }
 
     // "Small enemies left on the inside are killed." Without this the single-outside rule is
     // only half a rule: a drone would be left hanging over ground the player owns, still
@@ -6782,7 +7028,7 @@ export default function FoilCut() {
       let k = 0;
       for (const e of s.enemies) {
         const cx = Math.floor(e.x), cy = Math.floor(e.y);
-        const caught = !e.outside && e.seeds === 'body'
+        const caught = !e.holds && e.seeds === 'body'
           && cx >= 0 && cy >= 0 && cx < GW && cy < GH && s.grid[cy * GW + cx] === CLAIMED;
         if (!caught) { s.enemies[k++] = e; continue; }
         s.puffs.push({ x: e.x, y: e.y, t: 0, kind: 'caught' });
@@ -7008,6 +7254,20 @@ export default function FoilCut() {
     s.rewindSpeed = Math.max(90, s.trail.length / REWIND_TIME);
   };
 
+  /* THE LINE CAME OFF ITS ANCHOR. Everything the cut had is lost and nothing else is: no heart,
+     no lose screen, and the rewind is drawn in the free colour so it never reads as a hit the
+     player did not earn. The cost is the seconds, and on the long greedy line that is the whole
+     cost there ever was. */
+  const severLine = (s) => {
+    if (s.phase !== 'play' || !s.cutting) return;
+    s.severed = (s.severed || 0) + 1;
+    s.toast = { kind: 'severed', text: 'severed', t: 0 };
+    s.shake = 0.7;
+    cue.free();
+    vibrate(22);
+    beginRewind(s, true);
+  };
+
   /* A contact does not cost anything yet — it lights a spark where it happened. */
   const spawnSpark = (s, e, cellIndex) => {
     /* INVULNERABILITY GUARDS THE HEART, NOT THE LINE.
@@ -7023,6 +7283,7 @@ export default function FoilCut() {
     if (s.phase !== 'play' || !s.cutting) return;
     if (s.shield > 0) {                       // eaten outright, and visibly
       s.shield = 0; s.shieldPop = 0.5; s.invuln = 0.5;
+      if (s.wardLeft > 0) { s.wardLeft -= 1; s.wardT = WARD_REGROW; }
       cue.free(); vibrate(20);
       if (e) e.sparkCd = SPARK_COOLDOWN;
       return;
@@ -7033,10 +7294,27 @@ export default function FoilCut() {
     if (e && e.sparkCd > 0) return;
     if (e) e.sparkCd = SPARK_COOLDOWN;
     else s.shots.length = 0;          // a shot that landed is spent, and so are the rest
+    /* The two threats that stand on ground you already own take the heart outright. There is
+       nowhere to run a spark TO: the line's safe end is the ground the dog is standing on. */
+    const bite = e ? biteOf(e) : BITE.shot;
+    if (bite.instant) { hitTrail(s, { free: e ? !!e.free : false }); return; }
     let at = s.trail.indexOf(cellIndex);
     if (at < 0) at = 0;
-    s.sparks.push({ idx: at, acc: 0, free: e ? !!e.free : false, fuse: false });
-    if (s.sparks.length > 3) s.sparks.shift();
+    /* A CONTACT BURNS THE LINE IN BOTH DIRECTIONS, and this is the change that made a long cut
+       cost anything at all.
+       MEASURED, and it is the second half of the owner's five-second board: a spark ran only
+       toward the hand, and the player's answer to it was simply to KEEP CUTTING. On a
+       fifty-six cell rail-to-rail line a spark lit at cell ten has forty-six cells to cover at
+       a net four cells a second while the player needs 2.9 seconds to finish -- so the player
+       won every single time, and sealing silently threw the spark away. The whole depth
+       mechanic was decoration on exactly the lines it was written to punish.
+       Now the contact also eats BACKWARD toward the anchor. Reaching the anchor does not cost a
+       heart -- the line simply is not attached to anything any more, so it rewinds and the
+       ground is not yours. You lose the time, which is the currency a too-short level is short
+       of, and the player's answer to a spark stops being "ignore it". */
+    s.sparks.push({ idx: at, acc: 0, free: e ? !!e.free : false, fuse: false, rate: bite.rate });
+    if (at > 0) s.sparks.push({ idx: at, acc: 0, free: true, fuse: false, rate: bite.rate, back: true });
+    if (s.sparks.length > 6) s.sparks.shift();
     s.shake = 0.45;
     cue.spark();
     vibrate(18);
@@ -7067,9 +7345,13 @@ export default function FoilCut() {
     let w = 0;
     for (let k = 0; k < s.sparks.length; k++) {
       const sp = s.sparks[k];
-      sp.acc += dtRaw * (sp.fuse ? FUSE_RATE : SPARK_RATE);
-      while (sp.acc >= 1) { sp.acc -= 1; sp.idx++; }
-      if (sp.idx >= head) { hitTrail(s, { free: sp.free }); return; }   // it caught you
+      const slow = (s.rig && s.rig.sparkSlow) || 0;
+      sp.acc += dtRaw * (sp.fuse ? FUSE_RATE : Math.max(6, (sp.rate || SPARK_RATE) - slow));
+      while (sp.acc >= 1) { sp.acc -= 1; sp.idx += sp.back ? -1 : 1; }
+      if (sp.back) {
+        // It reached the anchor: the line has nothing to seal against. No heart, all the time.
+        if (sp.idx <= 0) { severLine(s); return; }
+      } else if (sp.idx >= head) { hitTrail(s, { free: sp.free }); return; }   // it caught you
       s.sparks[w++] = sp;
     }
     s.sparks.length = w;
@@ -7093,6 +7375,7 @@ export default function FoilCut() {
       }
     } else {
       s.shake = 0.5;
+      s.toast = { kind: 'freehit', text: 'freehit', t: 0 };
       cue.free();
     }
     s.fuseT = 0; s.fuseLen = -1; s.fuseCued = false; s.sparks.length = 0;
@@ -7108,6 +7391,7 @@ export default function FoilCut() {
     if (s.phase !== 'play' || s.cutting || s.invuln > 0 || !s.guardOut) return;
     if (s.shield > 0) {
       s.shield = 0; s.shieldPop = 0.5; s.invuln = 0.9;
+      if (s.wardLeft > 0) { s.wardLeft -= 1; s.wardT = WARD_REGROW; }
       cue.free(); vibrate(20);
       return;
     }
@@ -7135,8 +7419,42 @@ export default function FoilCut() {
     if (nx < 0 || ny < 0 || nx >= GW || ny >= GH) return false;
     const v = s.grid[ny * GW + nx];
     if (v === TRAIL) return false;
+    if (dx && dy) {
+      /* A DIAGONAL MAY NOT SQUEEZE THROUGH A CORNER, and this is not a nicety -- the whole
+         claim rule rests on it. closeLoop's fill is 4-connected, which is exactly why a
+         diagonal staircase seals at all: to cross it you would have to pass between two
+         diagonally touching TRAIL cells, and 4-connectivity cannot. A diagonal that slips
+         between two blocked corners breaks the other half of that: the line would cross its
+         own corner and a room the player really did close would read as open.
+         A diagonal is also never aimed INTO a fixture. An orthogonal step may be, as the last
+         step of a line; a diagonal one has two ways to be ambiguous about which side of the
+         block it ended on, and one clean rule beats two special cases. */
+      if (v === WALL) return false;
+      const a = s.grid[s.py * GW + nx], b = s.grid[ny * GW + s.px];
+      if (a === TRAIL || b === TRAIL || a === WALL || b === WALL) return false;
+    }
     if (v === WALL) return s.cutting;   // aimable as the last step of a line, never walkable
     return true;
+  };
+
+  /* ONE PLACE WHERE A HEADING CHANGES, so the arc cannot exist in one of them and not the
+     other. Without this the chamfer would appear on buffered turns and not on snapped ones,
+     which is the same turn feeling different depending on how early the player swiped. */
+  const turnTo = (s, d) => {
+    const o = s.dir;
+    if (s.rig && s.rig.arcs && s.cutting
+      && (o.x || o.y) && !(o.x && o.y)         // from a straight heading
+      && !(d.x && d.y)                         // to a straight heading
+      && (o.x ? !!d.y : !!d.x)) {              // and it really is ninety degrees
+      const bx = o.x + d.x, by = o.y + d.y;
+      if (canStep(s, bx, by)) {
+        s.dir = { x: bx, y: by };
+        s.arcNext = { x: d.x, y: d.y };
+        return;
+      }
+    }
+    s.dir = { x: d.x, y: d.y };
+    s.arcNext = null;
   };
 
   const stepPlayer = (s) => {
@@ -7144,12 +7462,15 @@ export default function FoilCut() {
       if (typeof performance !== 'undefined' && performance.now() - s.pending.t > PENDING_TTL) {
         s.pending = null;
       } else if (canStep(s, s.pending.x, s.pending.y)) {
-        s.dir = { x: s.pending.x, y: s.pending.y };   // copy; aliasing let input mutate dir
+        turnTo(s, s.pending);                         // copy; aliasing let input mutate dir
         s.pending = null;
       }
     }
     const d = s.dir;
     if (!d.x && !d.y) return;
+    // A diagonal covers root-two cells of ground, so it must cost root-two cells of the move
+    // budget. Left at one it would be a 41% free speed boost and the only line anyone ever drew.
+    s.stepCost = (d.x && d.y) ? Math.SQRT2 : 1;
     const nx = s.px + d.x, ny = s.py + d.y;
 
     const nv = (nx < 0 || ny < 0 || nx >= GW || ny >= GH) ? -1 : s.grid[ny * GW + nx];
@@ -7194,6 +7515,11 @@ export default function FoilCut() {
     }
 
     s.px = nx; s.py = ny;
+    // THE ARC, one chamfer at a time. A turn taken with the arc rig fitted lays a single
+    // diagonal cell into the corner and then resumes the new heading, so a run of turns comes
+    // out as a curve rather than a staircase of right angles. It is one step of state, and the
+    // fill never learns anything new: a chamfer is a diagonal, and diagonals already seal.
+    if (s.arcNext) { s.dir = s.arcNext; s.arcNext = null; }
     if (cellv === EMPTY) {
       s.grid[ni] = TRAIL;
       s.trail.push(ni);
@@ -7248,7 +7574,14 @@ export default function FoilCut() {
    *    single cut, rather than one they happen to bump into.
    */
   const HUNT_BIAS = 2.6;        // cells/s^2 of steering toward the head while a line is open
-  const FRONTIER_BIAS = 2.2;    // and toward the claimed edge, for the one that decides the outside
+  const FRONTIER_BIAS = 2.2;    // and toward the claimed edge, for the bodies that hold ground
+  /* HOLDERS KEEP AWAY FROM EACH OTHER, and this is load-bearing rather than flavour. Frontier
+     patrol pulls every holder toward the same place -- the claimed edge -- and three holders
+     that have drifted into one corner are ONE holder: a single cut fences all of them into a
+     strip and the five-second board is back. The separation only switches on inside HOLD_NEAR,
+     so it never fights the patrol, it only refuses to let it collapse. */
+  const HOLD_APART = 4.4;
+  const HOLD_NEAR = 11;
 
   /* The nearest cell that is open but touching ground the player holds. Searched outward in
      rings from the body so the cost is proportional to how far it has strayed, not to the
@@ -7294,9 +7627,25 @@ export default function FoilCut() {
     /* Steering happens before the move, and only for bodies that SEED the fill -- the drifting
        threats. A tack does not move and a beam is a column index; neither has anywhere to go. */
     if (e.seeds === 'body' && s.phase === 'play' && s.smokeT <= 0) {
-      if (e.outside) {
-        const f = nearestFrontier(s, e.x, e.y);
-        if (f) steerToward(e, f.x, f.y, FRONTIER_BIAS, dt);
+      if (e.holds) {
+        /* ONLY THE MARKER PATROLS THE EDGE. Measured with a bot that takes small safe bites:
+           with every holder steering to the frontier, four bodies sat on exactly the cells a
+           bite has to cross, and board 150 stalled at 25% after three minutes -- the game had
+           gone from five seconds to a wall. Taito's boss patrols the edge; the rest of the
+           field bounces. The other holders still HOLD (the big lazy cut still pays nothing)
+           but they drift, so the board opens and closes around them instead of being guarded
+           at every point at once. */
+        if (e.outside) {
+          const f = nearestFrontier(s, e.x, e.y);
+          if (f) steerToward(e, f.x, f.y, FRONTIER_BIAS, dt);
+        }
+        for (const o of s.enemies) {
+          if (o === e || !o.holds) continue;
+          const dx = e.x - o.x, dy = e.y - o.y, d = Math.hypot(dx, dy);
+          if (d > HOLD_NEAR || d < 0.001) continue;
+          // away from the crowd, harder the closer it got
+          steerToward(e, e.x + dx / d, e.y + dy / d, HOLD_APART * (1 - d / HOLD_NEAR), dt);
+        }
       } else if (s.cutting && s.trail.length) {
         steerToward(e, s.px + 0.5, s.py + 0.5, HUNT_BIAS, dt);
       }
@@ -7680,7 +8029,16 @@ export default function FoilCut() {
 
     // THE COVER, draining. Smoke stops it — nothing can see you, so nothing is wearing it
     // down, which is exactly what Volfied's P did and it costs no new art to say so.
-    if (s.guardMax > 0 && s.phase === 'play' && !s.paused && s.smokeT <= 0) {
+    /* ...and ONLY WHILE YOU ARE SAFE. This is Volfied's own rule -- the shield counter runs down
+       while the ship sits on the boundary, never while it is out cutting -- and the board's new
+       pace needed it. MEASURED: once a sector took 40 to 120 seconds instead of five, every
+       deep board was lost with the cover gone and three hearts taken on the rail, by a bot that
+       was never once touched on a cut. The cover was tuned for five-second boards and was
+       simply running out on a player who was doing everything right.
+       Now cutting costs no cover and every seal pays some back, so the clock only runs out on
+       a player who stands still -- which is the one thing it was ever meant to punish. */
+    if (s.guardMax > 0 && s.phase === 'play' && !s.paused && s.smokeT <= 0
+      && (!s.cutting || s.rushClock)) {
       s.guard = Math.max(0, s.guard - dtRaw);
       if (!s.guardWarned && s.guard <= GUARD_WARN) { s.guardWarned = true; cue.fuse(); }
       if (s.guard <= 0 && !s.guardOut) {
@@ -7755,6 +8113,10 @@ export default function FoilCut() {
     const prevSlow = s.slow;
     s.slow += (want - s.slow) * Math.min(1, dtRaw * 10);
     if (s.slow > 0.05) s.slowBudget -= dtRaw;
+    if (s.wardT > 0) {
+      s.wardT -= dtRaw;
+      if (s.wardT <= 0) { s.shield = 1; s.shieldPop = 0.5; cue.free(); }
+    }
     if (prevSlow < 0.35 && s.slow >= 0.35) cue.near();
 
     // The THREAT slows, not the player. Scaling one dt for both removed 45% of the
@@ -7772,13 +8134,20 @@ export default function FoilCut() {
         const wantH = s.lastAxis === 'h' ? adx * AXIS_HYST >= ady : adx >= ady * AXIS_HYST;
         s.lastAxis = wantH ? 'h' : 'v';
         const ax = Math.sign(dx) || 0, ay = Math.sign(dy) || 0;
-        const order = wantH
-          ? [{ x: ax, y: 0 }, { x: 0, y: ay }, { x: 0, y: -ay }, { x: -ax, y: 0 }]
-          : [{ x: 0, y: ay }, { x: ax, y: 0 }, { x: -ax, y: 0 }, { x: 0, y: -ay }];
+        /* With the rake fitted a drag held near the diagonal gets the diagonal FIRST, and the
+           two axis headings stay behind it as the fallbacks -- so the finger never sticks when
+           the diagonal is blocked and the gesture is the same one it always was. */
+        const diagFirst = s.rig && s.rig.diagonals && ax && ay
+          && adx >= ady / DIAG_BAND && ady >= adx / DIAG_BAND;
+        const order = diagFirst
+          ? [{ x: ax, y: ay }, { x: ax, y: 0 }, { x: 0, y: ay }, { x: -ax, y: 0 }, { x: 0, y: -ay }]
+          : wantH
+            ? [{ x: ax, y: 0 }, { x: 0, y: ay }, { x: 0, y: -ay }, { x: -ax, y: 0 }]
+            : [{ x: 0, y: ay }, { x: ax, y: 0 }, { x: -ax, y: 0 }, { x: 0, y: -ay }];
         for (let k = 0; k < order.length; k++) {
           const c = order[k];
           if (!c.x && !c.y) continue;
-          const isPerp = wantH ? !!c.y : !!c.x;
+          const isPerp = !diagFirst && (wantH ? !!c.y : !!c.x);
           if (k < 3 && isPerp && (wantH ? ady : adx) < PERP_MIN) continue;
           if (canStep(s, c.x, c.y)) { s.dir = c; break; }
         }
@@ -7790,17 +8159,19 @@ export default function FoilCut() {
     if (s.pending && s.moveAcc < TURN_SNAP
       && (s.pending.x !== s.dir.x || s.pending.y !== s.dir.y)
       && canStep(s, s.pending.x, s.pending.y)) {
-      s.dir = { x: s.pending.x, y: s.pending.y };
+      turnTo(s, s.pending);
       s.pending = null;
     }
 
-    const wantSpeed = (s.cutting ? SPEED_CUT : SPEED_SAFE) * (s.fast ? SPEED_MULT() : 1);
+    const cutSpd = (s.rig && s.rig.cutSpeed) || SPEED_CUT;
+    const wantSpeed = (s.cutting ? cutSpd : SPEED_SAFE) * (s.fast ? SPEED_MULT() : 1);
     s.speedCur += (wantSpeed - s.speedCur) * Math.min(1, dtP * 12);
     s.moveAcc += dtP * s.speedCur;
     let guard = 0;
     while (s.moveAcc >= 1 && guard++ < 12) {
-      s.moveAcc -= 1;
+      s.stepCost = 1;
       stepPlayer(s);
+      s.moveAcc -= s.stepCost;
       if (s.phase !== 'play') break;
     }
     if (s.phase === 'play') stepEnemies(s, dtE);
@@ -7812,7 +8183,7 @@ export default function FoilCut() {
     // event with obstacles on the board — the player still has three directions and half a
     // second to think, and taking their cut away for standing still is a papercut, not mercy.
     if (s.phase === 'play' && s.cutting && !s.dir.x && !s.dir.y
-      && !DIRS4.some(([a, b]) => canStep(s, a, b))) {
+      && !DIRS8.some(([a, b]) => canStep(s, a, b))) {
       s.stuckT += dtRaw;
       if (s.stuckT > 0.4) { beginRewind(s, true); cue.free(); }
     } else s.stuckT = 0;
@@ -8123,7 +8494,10 @@ export default function FoilCut() {
         const si = s.trail[Math.min(Math.max(0, sp.idx), s.trail.length - 1)];
         if (si == null) continue;
         const bx2 = (si % GW) * cell + cell / 2, by2 = ((si / GW) | 0) * cell + cell / 2;
-        const col = sp.fuse ? '255,209,102' : '255,90,60';
+        // Three causes, three colours, and the third one had to be told apart at a glance:
+        // amber = the fuse (you stopped), red = it is running at your hand, violet = it is
+        // running at your ANCHOR and what it takes is the whole line.
+        const col = sp.fuse ? '255,209,102' : sp.back ? '196,92,255' : '255,90,60';
         ctx.fillStyle = `rgb(${col})`;
         ctx.beginPath(); ctx.arc(bx2, by2, cell * 0.46, 0, 7); ctx.fill();
         ctx.globalAlpha = 0.35 + 0.35 * Math.sin(s.animT * 16);
@@ -8131,7 +8505,7 @@ export default function FoilCut() {
         ctx.beginPath(); ctx.arc(bx2, by2, cell * 0.95, 0, 7); ctx.fill();
         ctx.globalAlpha = 1;
         // a short tail so its direction of travel is unmistakable
-        const pi = s.trail[Math.max(0, sp.idx - 3)];
+        const pi = s.trail[sp.back ? Math.min(s.trail.length - 1, sp.idx + 3) : Math.max(0, sp.idx - 3)];
         if (pi != null) {
           ctx.strokeStyle = `rgba(${col},0.5)`;
           ctx.lineWidth = cell * 0.4;
@@ -8240,13 +8614,19 @@ export default function FoilCut() {
         const dR = e.boss ? R * Math.max(0.8, e.rad * 0.86)
           : e.t === 'hauler' ? R * 0.69
             : e.t === 'wasp' ? R * 0.58
-              : (e.outside ? R : R * 0.78);
+              : e.t === 'mite' ? R * 0.52
+                : e.t === 'slug' ? R * 1.26
+                  : e.t === 'ember' ? R * 0.84
+                    : (e.holds ? R * Math.max(1, e.rad * 0.86) : R * 0.78);
         const spr = e.boss ? (e.harm ? g.ward : g.wardSoft)
           : e.t === 'hauler' ? (e.harm ? g.haul : g.haulSoft)
             : e.t === 'wasp' ? (e.harm ? g.wasp : g.waspSoft)
               : (e.harm ? g.blot : g.blotSoft);
 
-        if (e.outside) {
+        /* EVERY holder gets the bracket, not just the first one. The rule is now "a room that
+           still holds somebody is still the wild", and a player who cannot see all three of
+           them is being asked to plan a cut around information the game withheld. */
+        if (e.holds) {
           const bR = dR * 0.92;
           ctx.save();
           ctx.translate(x, y);
@@ -8336,6 +8716,18 @@ export default function FoilCut() {
         else ctx.rotate(Math.sin(e.wob * 0.5) * (e.t === 'hauler' ? 0.04 : 0.12));
         ctx.drawImage(spr, -dR, -dR, dR * 2, dR * 2);
         ctx.restore();
+        /* A VARIANT WEARS ITS DIFFERENCE. Size alone cannot carry three of them -- a mite and a
+           far-away drone are the same number of pixels -- so each gets a hard ring in its own
+           colour, and the ring's thickness is the burn rate: lime hairline = it is only fast,
+           orange = it is only big, red and heavy = touching it costs the line. */
+        if (VARIANT[e.t]) {
+          const v = VARIANT[e.t];
+          ctx.strokeStyle = v.ring;
+          ctx.globalAlpha = e.harm ? 0.92 : 0.4;
+          ctx.lineWidth = Math.max(1.2, cell * (BITE[e.t].rate / 140));
+          ctx.beginPath(); ctx.arc(x, y, dR * 1.1, 0, 7); ctx.stroke();
+          ctx.globalAlpha = 1;
+        }
         // The lens tracks the writer — a drone that is looking at you is a fair warning. A
         // wasp does not get one: its nose already says where it is going, which is the same
         // warning told by the shape. A warden's sits in the aperture rather than off to one side.
@@ -8714,13 +9106,20 @@ export default function FoilCut() {
       const e2 = ev.getCoalescedEvents ? (ev.getCoalescedEvents().at(-1) || ev) : ev;
       const dx = e2.clientX - start.x, dy = e2.clientY - start.y;
       const ax = Math.abs(dx), ay = Math.abs(dy);
-      // Axis dominance is what kills the zig-zag storm: a diagonal drag simply never fires.
-      if (!(ax > ay ? ax >= ay * SWIPE_DOM : ay >= ax * SWIPE_DOM)) return;
+      /* Axis dominance is what kills the zig-zag storm: without the rake fitted a diagonal
+         drag simply never fires, which is exactly the behaviour every board up to sector 8 was
+         tuned against. With the rake fitted the middle of the dial stops being dead and becomes
+         the eighth direction -- so the band that used to REJECT input is the band that now
+         carries the new verb, and nothing else about the gesture changes. */
+      const diagOK = rakeRef.current;
+      const balanced = ax >= ay / DIAG_BAND && ay >= ax / DIAG_BAND;
+      if (!(diagOK && balanced) && !(ax > ay ? ax >= ay * SWIPE_DOM : ay >= ax * SWIPE_DOM)) return;
       const dist = Math.max(ax, ay);
       const v = dist / Math.max(1, e2.timeStamp - startT);
       const need = fired ? SWIPE_REARM : SWIPE_MIN;
       if (dist < need && !(dist >= FLICK_DIST && v >= FLICK_SPEED)) return;
-      const d = ax > ay ? { x: Math.sign(dx), y: 0 } : { x: 0, y: Math.sign(dy) };
+      const d = (diagOK && balanced) ? { x: Math.sign(dx) || 1, y: Math.sign(dy) || 1 }
+        : ax > ay ? { x: Math.sign(dx), y: 0 } : { x: 0, y: Math.sign(dy) };
       start = { x: e2.clientX, y: e2.clientY };
       startT = e2.timeStamp;
       fired = true;
@@ -8751,7 +9150,13 @@ export default function FoilCut() {
     const key = (ev) => {
       const s = sRef.current;
       if (!s) return;
-      const m = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[ev.key];
+      const m = {
+        ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
+        // the diagonals, laid out as they sit on the keyboard around S
+        q: [-1, -1], e: [1, -1], z: [-1, 1], c: [1, 1],
+        Q: [-1, -1], E: [1, -1], Z: [-1, 1], C: [1, 1],
+      }[ev.key];
+      if (m && m[0] && m[1] && !rakeRef.current) return;
       if (!m) return;
       if (s.phase === 'peek') { s.peekT = PEEK_MS / 1000; s.phase = 'play'; }
       s.pending = { x: m[0], y: m[1], t: performance.now() };
@@ -9023,7 +9428,7 @@ export default function FoilCut() {
                       <span style={{ color: S.p22 }}>&middot;</span>
                       <span>TARGET {NL.target}%</span>
                       {NL.guard ? (<><span style={{ color: S.p22 }}>&middot;</span>
-                        <span style={{ color: '#ff5a3c' }}>COVER {NL.guard}s</span></>) : null}
+                        <span style={{ color: '#ff5a3c' }}>COVER {Math.round(NL.guard * COVER_SCALE)}s</span></>) : null}
                       {LIVEOPS.medals && markOf(nextIdx) > 0
                         ? <span style={{ marginLeft: 2 }}><Marks n={markOf(nextIdx)} on={NL.can} /></span>
                         : null}
@@ -9278,6 +9683,116 @@ export default function FoilCut() {
             </>
           )}
 
+          {screen === 'hangar' && (() => {
+            const eff = rigEffects(rig);
+            const fitted = PARTS.reduce((n, pt) => n + (rig[pt.id] | 0), 0);
+            const total = PARTS.reduce((n, pt) => n + pt.tiers.length, 0);
+            return (
+              <>
+                <div style={{ padding: '4px 16px 0' }}>
+                  <div style={{ fontSize: 26, fontWeight: 800, letterSpacing: '-0.02em' }}>Hangar</div>
+                  <div style={{ fontSize: 13, color: S.p45, marginTop: 5, lineHeight: 1.45 }}>
+                    The ship is not fixed. Two of these parts give it a new way to cut; the rest
+                    are dials on the numbers every board is measured against.
+                  </div>
+                  {/* WHAT IS FITTED, in the numbers the board actually uses -- a hangar that
+                      only shows prices makes the player guess whether they got anything. */}
+                  <div style={{
+                    marginTop: 14, padding: '12px 14px', borderRadius: 12, background: S.ink2,
+                    border: `1px solid ${S.p10}`, display: 'flex', flexWrap: 'wrap', gap: '10px 18px',
+                  }}>
+                    {[
+                      ['CUT', eff.cutSpeed.toFixed(1) + ' c/s'],
+                      ['HEARTS', String(3 + eff.hearts)],
+                      ['SPARKS', eff.sparkSlow ? '-' + eff.sparkSlow + ' c/s' : 'standard'],
+                      ['SHIELD', eff.shields ? (eff.shieldRegrows ? 'regrows' : 'one') : 'none'],
+                      ['CUTS ON', eff.arcs ? '8 dirs + arcs' : eff.diagonals ? '8 dirs' : '4 dirs'],
+                    ].map(([k, v]) => (
+                      <span key={k}>
+                        <span style={{ ...S.label, fontSize: 9, color: S.p38, display: 'block' }}>{k}</span>
+                        <span style={{ fontSize: 14, fontWeight: 700 }}>{v}</span>
+                      </span>
+                    ))}
+                  </div>
+                  <div style={{ ...S.label, fontSize: 9.5, color: S.p38, marginTop: 12 }}>
+                    {fitted} OF {total} PARTS FITTED &middot; {cans} CELLS
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '14px 16px 26px' }}>
+                  {PARTS.map((pt) => {
+                    const at = rig[pt.id] | 0;
+                    const t = nextTier(pt, rig);
+                    const stop = rigBlocked(pt, rig, save);
+                    const can = !stop;
+                    return (
+                      <div key={pt.id} style={{
+                        borderRadius: 14, background: S.ink2,
+                        border: `1px solid ${pt.verb && at ? NEON.ice + '55' : S.p10}`,
+                        padding: '13px 14px',
+                      }}>
+                        <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
+                          <span style={{ fontSize: 16, fontWeight: 800 }}>{pt.name}</span>
+                          {pt.verb && (
+                            <span style={{
+                              ...S.label, fontSize: 8.5, color: NEON.ice,
+                              border: `1px solid ${NEON.ice}55`, borderRadius: 4, padding: '2px 5px',
+                            }}>NEW VERB</span>
+                          )}
+                          <span style={{ flex: 1 }} />
+                          <span style={{ ...S.label, fontSize: 9.5, color: at ? NL.can : S.p38 }}>
+                            {at} / {pt.tiers.length}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: 13, color: S.p45, marginTop: 5, lineHeight: 1.45 }}>
+                          {pt.blurb}
+                        </div>
+                        {/* one pip per tier, so the depth of the part is visible before buying */}
+                        <div style={{ display: 'flex', gap: 5, marginTop: 10 }}>
+                          {pt.tiers.map((tt, k) => (
+                            <span key={k} style={{
+                              flex: 1, height: 5, borderRadius: 3,
+                              background: k < at ? NL.can : S.p10,
+                              boxShadow: k < at ? `0 0 8px -2px ${NL.can}` : 'none',
+                            }} />
+                          ))}
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 12 }}>
+                          <span style={{ flex: 1, fontSize: 12, color: S.p45 }}>
+                            {t ? t.note : pt.long.slice(0, 0) || 'Nothing left to fit'}
+                          </span>
+                          <button
+                            disabled={!can}
+                            onClick={() => {
+                              if (!t) return;
+                              const sv = readSave();
+                              if ((sv.cans | 0) < t.cost) return;
+                              const next = { ...readRig(sv.rig), [pt.id]: at + 1 };
+                              const left = sv.cans - t.cost;
+                              writeSave({ cans: left, rig: next });
+                              setCans(left);
+                              setRig(next);
+                              cue.free();
+                              track('rig_fit', { part: pt.id, tier: at + 1, cost: t.cost, cans_left: left });
+                            }}
+                            style={{
+                              height: 40, minWidth: 104, padding: '0 14px', borderRadius: 10,
+                              border: 'none', cursor: can ? 'pointer' : 'default',
+                              background: can ? NL.can : S.p10,
+                              color: can ? '#07080C' : S.p38,
+                              fontFamily: FONT, fontWeight: 800, fontSize: 13,
+                            }}>
+                            {stop ? stop.text : t.cost + ' CELLS'}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            );
+          })()}
+
           {screen === 'gallery' && (
             <>
               <div style={{ padding: '10px 20px 4px' }}>
@@ -9330,7 +9845,7 @@ export default function FoilCut() {
           borderTop: `1px solid ${S.p10}`, background: 'rgba(14,15,19,.94)',
           backdropFilter: 'blur(18px)', WebkitBackdropFilter: 'blur(18px)',
         }}>
-          {[['home', 'PLAY'], ['map', 'MAP']]
+          {[['home', 'PLAY'], ['map', 'MAP'], ['hangar', 'HANGAR']]
             .concat(LIVEOPS.gallery ? [['gallery', 'GALLERY']] : [])
             .map(([k, lab]) => (
               <button key={k} onClick={() => toShell(k)} style={{
