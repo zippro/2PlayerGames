@@ -32,9 +32,21 @@ export const FIXES = [
   },
   {
     id: 'jigdrop-progress-heal-from-completed',
+    file: 'src/lib/progressHeal.js',
+    // The marker used to be just 'function healCurrent' in JigDrop.jsx — it proved the heal EXISTED,
+    // not that it was right, and waved through `p.current = top + 1` for seven weeks: `completed`
+    // holds 1-based level ids, `current` a 0-based index, so every cold start skipped every player a
+    // level (2026-08-08 → 2026-09-29). Pin the correct line and forbid the broken one.
+    mustContain: 'if (top > p.current) p.current = top;',
+    mustNotContain: 'p.current = top + 1',
+    why: 'JigDrop: loadProgress must heal `current` upward from `completed` — to the highest won level id, which IS the 0-based index of the next level. `top + 1` pushes every returning player one level forward.',
+  },
+  {
+    id: 'jigdrop-heal-used-not-copied',
     file: 'src/components/games/JigDrop.jsx',
-    mustContain: 'function healCurrent',
-    why: 'JigDrop: loadProgress must heal `current` upward from `completed` so players damaged by a previously shipped clamp recover on next launch.',
+    mustContain: "import { healCurrent } from '@/lib/progressHeal'",
+    mustNotContain: 'p.current = top + 1',
+    why: 'JigDrop must use the tested heal in lib/progressHeal.js, not an inline copy that can drift back to the off-by-one.',
   },
   {
     id: 'vault-mirror-never-lowers-pointer',
