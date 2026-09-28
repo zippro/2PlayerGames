@@ -28,6 +28,12 @@ window.__BOT = (() => {
     }
     const wild = new Set();
     for (const h of holders) { const k = c[idx(Math.floor(h.x), Math.floor(h.y))]; if (k >= 0) wild.add(k); else return -1; }
+    // a closed line always takes a side: when every room holds somebody the smallest goes
+    if (holders.length && id >= 2 && wild.size >= id) {
+      const sz = new Int32Array(id); for (let i = 0; i < GW * GH; i++) if (g[i] === EMPTY) sz[c[i]]++;
+      let small = 0; for (let q = 1; q < id; q++) if (sz[q] < sz[small]) small = q;
+      wild.delete(small);
+    }
     if (!holders.length) {
       const sz = new Map(); for (let i = 0; i < GW * GH; i++) if (c[i] >= 0) sz.set(c[i], (sz.get(c[i]) || 0) + 1);
       let b = -1, bs = -1; for (const [k, v] of sz) if (v > bs) { bs = v; b = k; } wild.add(b);
@@ -42,6 +48,18 @@ window.__BOT = (() => {
       if (g[idx(x, y)] !== CLAIMED) continue;
       for (const [nx, ny] of dirs) {
         const ax = x + nx, ay = y + ny; if (ax < 0 || ay < 0 || ax >= GW || ay >= GH || g[idx(ax, ay)] !== EMPTY) continue;
+        // the obvious human move as well: straight across to the far side
+        {
+          const path = []; let px = x, py = y, ok = true, sealed = false;
+          for (let k = 0; k < 60; k++) {
+            px += nx; py += ny;
+            if (px < 0 || py < 0 || px >= GW || py >= GH) { ok = false; break; }
+            const v = g[idx(px, py)]; if (v === WALL) { ok = false; break; }
+            if (v === CLAIMED) { sealed = path.length > 0; break; }
+            path.push(idx(px, py));
+          }
+          if (ok && sealed && path.length) out.push({ sx: x, sy: y, seq: [[nx, ny, path.length + 2]], path });
+        }
         for (const [tx, ty] of (nx ? [[0, 1], [0, -1]] : [[1, 0], [-1, 0]])) {
           for (const d of [3, 5, 8, 12, 18]) for (const w of [4, 7, 11, 16, 24]) {
             const path = []; let px = x, py = y, ok = true, sealed = false;

@@ -119,7 +119,9 @@ export function measure(i) {
   const guard = s.guardMax || 0;
   const difficulty = 0.90 * (L.target / 100)
     + 0.60 * Math.min(1.2, dens / 3.2)
-    + 0.50 * (guard > 0 ? 1 - Math.min(1, guard / 60) : 0)
+    // 90, not 60: every authored cover was rescaled x1.5 when a sector went from five seconds
+    // to a minute, and at 60 the term read zero for the whole back half of the campaign.
+    + 0.50 * (guard > 0 ? 1 - Math.min(1, guard / 90) : 0)
     + 0.25 * (enemies.length / 5)
     + 0.20 * (s.fixtures.length / 5)
     + 0.12 * (L.shape && L.shape !== 'rect' ? 1 : 0)
