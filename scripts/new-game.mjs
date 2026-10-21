@@ -84,7 +84,7 @@ const TPL_PKGPATH = TPL_BUNDLE.replace(/\./g, '/');
 const NEW_PKGPATH = G.bundle.android.replace(/\./g, '/');
 
 const EXCLUDES = ['node_modules', 'dist', '.git', 'build', '.gradle', 'Pods', 'DerivedData',
-  '.DS_Store', '*.xcuserstate', 'ota-host', 'backups', '.vite'];
+  '.DS_Store', '*.xcuserstate', 'ota-host', 'backups', '.vite', 'worktrees'];
 
 // Files whose IDENTIFIERS we rewrite. We do NOT touch binaries or the huge lock files.
 const TEXT_RE = /\.(js|jsx|ts|tsx|json|gradle|plist|pbxproj|xml|java|kt|swift|html|md|mjs|cjs|properties|entitlements|xcprivacy|rc|txt|yml|yaml)$/i;

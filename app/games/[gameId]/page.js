@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useCallback, Suspense } from 'react';
+import { useState, useCallback, useEffect, Suspense } from 'react';
 import { useParams, useSearchParams, useRouter } from 'next/navigation';
 import { getGameById } from '@/lib/gameRegistry';
 import DifficultySelector from '@/components/ui/DifficultySelector';
@@ -26,6 +26,10 @@ const gameComponents = {
   'tennis': dynamic(() => import('@/components/games/Tennis'), { ssr: false }),
   'chess': dynamic(() => import('@/components/games/Chess'), { ssr: false }),
   'arrow-puzzle': dynamic(() => import('@/components/games/ArrowPuzzle'), { ssr: false }),
+  'arrow-cube': dynamic(() => import('@/components/games/ArrowCube'), { ssr: false }),
+  'chameleon-cube': dynamic(() => import('@/components/games/ChameleonCube'), { ssr: false }),
+  'jigsort': dynamic(() => import('@/components/games/JigSort'), { ssr: false }),
+  'foil-cut': dynamic(() => import('@/components/games/FoilCut'), { ssr: false }),
 };
 
 function GamePageContent() {
@@ -38,12 +42,22 @@ function GamePageContent() {
 
   // Flow: difficulty (1p) → tutorial → playing → gameover
   // Arrow puzzle manages its own phases internally, skip difficulty
-  const skipDifficulty = gameId === 'arrow-puzzle';
-  const [phase, setPhase] = useState(mode === '1p' && !skipDifficulty ? 'difficulty' : 'tutorial');
+  const skipDifficulty = gameId === 'arrow-puzzle' || gameId === 'jigsort' || gameId === 'arrow-cube'
+    || gameId === 'chameleon-cube' || gameId === 'foil-cut';
+  const skipTutorial = gameId === 'jigsort' || gameId === 'foil-cut'; // standalone single game — no shared How-to-Play screen
+  const [phase, setPhase] = useState(
+    skipTutorial ? 'playing' : mode === '1p' && !skipDifficulty ? 'difficulty' : 'tutorial',
+  );
   const [difficulty, setDifficulty] = useState(null);
   const [gameResult, setGameResult] = useState(null);
   const [gameKey, setGameKey] = useState(0);
   const [showHelp, setShowHelp] = useState(false);
+
+  // When we skip the tutorial, log the game start ourselves (normally done on tutorial close).
+  useEffect(() => {
+    if (skipTutorial) analytics.gameStart(gameId, mode);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleDifficultyPlay = useCallback((diff) => {
     setDifficulty(diff);
@@ -123,7 +137,8 @@ function GamePageContent() {
   return (
     <>
       <div className="game-screen">
-        {/* Top bar */}
+        {/* Top bar — hidden for JigSort (it ships standalone with its own chrome) */}
+        {gameId !== 'jigsort' && gameId !== 'foil-cut' && (
         <div className="game-top-bar" style={{
           background: 'rgba(0,0,0,0.5)',
           backdropFilter: 'blur(10px)',
@@ -173,6 +188,7 @@ function GamePageContent() {
             </button>
           </div>
         </div>
+        )}
 
         {/* Game area */}
         <div className="game-canvas-area">

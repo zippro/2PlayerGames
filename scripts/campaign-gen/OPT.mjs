@@ -8,6 +8,7 @@
 // re-prove. Accept a reversal when the board still peels empty and the ratio drops.
 // This optimises the quantity we care about instead of a proxy for it.
 import { prepare, escapeRatio } from './FAST.mjs';
+import { longestChain } from './CHAIN.mjs';
 
 function selfBlocks(points, W, H) {
   const t = points[points.length - 1], p = points[points.length - 2];
@@ -30,7 +31,9 @@ function selfBlocks(points, W, H) {
 // `target` stops the climb once the board is hard enough. The campaign has to keep
 // ramping, not bottom out: every level driven to the generator's floor would make
 // level 2001 and level 4000 feel the same.
-export function optimize(level, rng, passes = 6, target = 0) {
+// `chainMax` (optional): a flip is refused when it would leave a same-direction tip chain longer
+// than this — the climb otherwise builds the very rakes the generator just avoided.
+export function optimize(level, rng, passes = 6, target = 0, chainMax = 0) {
   const W = level.gridW, H = level.gridH;
   let arrows = level.arrows.map(a => ({ id: a.id, points: a.points.map(p => [...p]) }));
   let best = escapeRatio(prepare({ gridW: W, gridH: H, arrows }));
@@ -55,7 +58,10 @@ export function optimize(level, rng, passes = 6, target = 0) {
       const trial = arrows.slice();
       trial[idx] = { id: arrows[idx].id, points: rev };
       const r = escapeRatio(prepare({ gridW: W, gridH: H, arrows: trial }));
-      if (r.solved && r.mean < best.mean - 1e-9) { arrows = trial; best = r; flips++; improved = true; }
+      if (r.solved && r.mean < best.mean - 1e-9) {
+        if (chainMax && longestChain({ gridW: W, gridH: H, arrows: trial }).n > chainMax) continue;
+        arrows = trial; best = r; flips++; improved = true;
+      }
       if (best.mean <= target) return { level: { ...level, arrows }, escape: best.mean, flips };
     }
     if (!improved) break;

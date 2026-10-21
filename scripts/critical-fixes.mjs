@@ -63,6 +63,9 @@ export const FIXES = [
   {
     id: 'progress-heal-from-completed',
     file: 'src/components/games/ArrowPuzzle.jsx',
+    // Little Rescue moved its progress save out of the component (2026-09-25) so a test can drive it;
+    // a checker that understands `alsoIn` accepts the marker there. Older checkers ignore the field.
+    alsoIn: ['src/lib/progressSave.js'],
     mustContain: 'function healUnlocked',
     why: 'loadProgress must self-heal `unlocked` upward from the completed map (finishing level N proves N existed) — this is what retroactively repairs players already damaged by any past regression.',
   },

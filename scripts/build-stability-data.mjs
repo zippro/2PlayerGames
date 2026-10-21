@@ -35,6 +35,7 @@ const GAMES = {
   arrow:     { project: 'arrow-sort-out',     label: 'Arrow Sort Out', out: 'stability-data.js',          global: 'ARROW_STABILITY' },
   takemeout: { project: 'take-me-out-62e81',  label: 'Take Me Out',    out: 'stability-data-takemeout.js', global: 'TAKEMEOUT_STABILITY' },
   wormmaze:  { project: 'worm-maze',          label: 'Worm Maze',      out: 'stability-data-wormmaze.js',  global: 'WORMMAZE_STABILITY' },
+  littlerescue: { project: 'little-rescue-dd5f1', label: 'Little Rescue', out: 'stability-data-littlerescue.js', global: 'LITTLERESCUE_STABILITY' },
 };
 const GAME = GAMES[opt('game', 'arrow')];
 if (!GAME) { console.error('✗ --game must be one of: ' + Object.keys(GAMES).join(', ')); process.exit(1); }

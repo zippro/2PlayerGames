@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="tr"><head><meta charset="utf-8"><title>Fuse City 1.0.14 QA Test Planı</title>
+<style>
+@page{size:A4;margin:16mm 15mm}
+body{font:10.5pt/1.45 -apple-system,"Helvetica Neue",Arial,sans-serif;color:#1d1d24}
+h1{font-size:19pt;margin:0 0 2px}
+.sub{color:#666;margin:0 0 14px}
+h2{font-size:12.5pt;margin:16px 0 6px;padding-bottom:3px;border-bottom:2px solid #FF7A12;break-after:avoid}
+table{width:100%;border-collapse:collapse;margin:4px 0 6px;break-inside:avoid}
+th,td{border:1px solid #d8d6e0;padding:4px 7px;text-align:left;vertical-align:top}
+th{background:#f3f1f8;font-weight:600}
+ul{margin:4px 0;padding-left:18px}li{margin:2px 0}
+.box{list-style:none;padding-left:2px}.box li:before{content:"☐  ";color:#888}
+.new{background:#fff4e8;border-left:4px solid #FF7A12;padding:6px 10px;margin:6px 0}
+small{color:#666}
+</style></head><body>
+
+<h1>Fuse City 1.0.14 — QA Test Planı</h1>
+<p class="sub">25 Ekim 2026 · iOS build 25 (TestFlight) · Android versionCode 15 (Play internal) · Tahmini süre: 1 gün, 2 kişi</p>
+
+<h2>1. Build'ler ve cihazlar</h2>
+<table>
+<tr><th>Platform</th><th>Build</th><th>Kurulum</th></tr>
+<tr><td>iOS</td><td>1.0.14 (25)</td><td>TestFlight</td></tr>
+<tr><td>Android</td><td>1.0.14 (vc 15)</td><td>Play Console → Internal testing linki</td></tr>
+</table>
+<table>
+<tr><th>Cihaz sınıfı</th><th>Örnek</th><th>Neden</th></tr>
+<tr><td>Güncel iPhone</td><td>iPhone 14–16, iOS 18+</td><td>Ana kitle</td></tr>
+<tr><td>Küçük / eski iPhone</td><td>iPhone SE veya 11</td><td>Dar ekran, performans</td></tr>
+<tr><td>Orta Android</td><td>Samsung A serisi</td><td>En yaygın cihaz grubu</td></tr>
+<tr><td>Düşük Android</td><td>3–4 GB RAM cihaz</td><td>Kasma, ilk açılış</td></tr>
+<tr><td>Tablet (opsiyonel)</td><td>iPad</td><td>Yerleşim</td></tr>
+</table>
+
+<h2>2. Bu sürümde değişenler (öncelik 1)</h2>
+<div class="new">Bu maddeler her cihazda mutlaka kontrol edilmeli.</div>
+<ul class="box">
+<li><b>Ok renkleri:</b> Sarı ile turuncu, pembe ile kırmızı oklar parlak ışıkta da, düşük parlaklıkta da kolayca ayırt ediliyor. Sarı okun üstündeki işaret koyu ve okunaklı.</li>
+<li><b>Harita:</b> Harita ekranında bölüm butonları sağa/sola kaymıyor. Parmakla yatay sürükleyince sayfa yana oynamıyor. Haritayı açınca güncel bölüm ekranın ortasına geliyor.</li>
+<li><b>İpucu barı:</b> Ampul, "x bölüm daha → +1 ipucu" yazısı, dilimli dolum çubuğu ve sayaç taşmadan görünüyor. Bölüm bitince çubuk bir dilim doluyor. İpucu hazır olunca bar nabız gibi atıyor ama yana kaymıyor. Uzun dillerde (FR/ES) yazı kesilmiyor.</li>
+<li><b>Fitile dokunma:</b> Fitile dokununca hafif sallanma ve yumuşak ses var. Rahatsız edici flaş yok.</li>
+</ul>
+
+<h2>3. Smoke test (her yeni build'de, ~15 dk)</h2>
+<ul class="box">
+<li>Temiz kurulum → uygulama açılıyor, beyaz ekran yanıp sönmüyor.</li>
+<li>İlk açılış: gizlilik onayı (AB'de) ve ATT izni karşılama ekranından sonra geliyor. Reddetmek de kabul etmek de oyunu kilitlemiyor.</li>
+<li>Bölüm 1–3 oynanıyor; kazanma ekranı ve sonraki bölüme geçiş çalışıyor.</li>
+<li>Uygulamayı kapat-aç → ilerleme, coin ve can korunuyor.</li>
+<li>Ses çalışıyor; ayarlardan ses ve titreşim kapatılabiliyor.</li>
+</ul>
+
+<h2>4. Oynanış</h2>
+<ul class="box">
+<li>Bölüm 1–20 arası akış: öğretici adımlar doğru sırada, takılma yok.</li>
+<li>Kaybetme: can düşüyor, "devam et" teklifi (reklamla) en az bir kayıptan sonra çıkıyor.</li>
+<li>Canlar bitince can ekranı çıkıyor; süre dolunca can geri geliyor.</li>
+<li>İpucu kullanımı: doğru hamleyi gösteriyor, ipucu sayısı azalıyor.</li>
+<li>Geri tuşu (Android) ve duraklatma: oyun donmuyor, menüye dönülebiliyor.</li>
+<li>İleri bir bölümde (ör. 100+, test panelinden atlayarak) oynanış ve performans normal.</li>
+</ul>
+
+<h2>5. Ekranlar ve meta özellikler</h2>
+<table>
+<tr><th>Ekran</th><th>Kontrol</th></tr>
+<tr><td>Ana sayfa / harita</td><td>Butonlar çalışıyor, kayma yok, rozetler doğru</td></tr>
+<tr><td>Mağaza</td><td>Fiyatlar yerel para biriminde, ürünler yükleniyor</td></tr>
+<tr><td>Lig, Pass, Albüm</td><td>Açılıyor, ilerleme bölüm bitince güncelleniyor</td></tr>
+<tr><td>Günlük bulmaca, seri (streak)</td><td>Günlük bulmaca oynanıyor; ertesi gün seri artıyor (cihaz saatini ileri alarak)</td></tr>
+<tr><td>Kumbara, teklif</td><td>Bölüm bitince kumbara doluyor; teklif kapatılabiliyor</td></tr>
+<tr><td>Profil</td><td>İsim/avatar değişikliği kaydediliyor</td></tr>
+</table>
+
+<h2>6. Reklam ve satın alma</h2>
+<table>
+<tr><th>Konu</th><th>Beklenen</th></tr>
+<tr><td>Banner</td><td>3. bölümden itibaren görünüyor; tahtayı veya butonları kapatmıyor</td></tr>
+<tr><td>Geçiş reklamı</td><td>15. bölümden önce hiç çıkmıyor; sonra en az 3 dakika arayla çıkıyor</td></tr>
+<tr><td>Ödüllü reklam</td><td>Can, ipucu, coin ve devam et: reklam bitince ödül veriliyor. Yarıda kapatınca ödül yok, oyun donmuyor</td></tr>
+<tr><td>Reklam yoksa</td><td>İnternet kapalıyken ödüllü butonuna basınca anlaşılır uyarı var, oyun kilitlenmiyor</td></tr>
+<tr><td>Remove Ads (test hesabı)</td><td>Satın alma tamamlanıyor; banner ve geçiş reklamları anında kalkıyor; ödüllü reklamlar duruyor</td></tr>
+<tr><td>Geri yükleme</td><td>Silip yeniden kurunca "Satın alımı geri yükle" Remove Ads'i geri getiriyor</td></tr>
+<tr><td>İptal / hata</td><td>Satın almayı iptal edince ekran takılı kalmıyor</td></tr>
+</table>
+<p><small>iOS'ta Sandbox hesabı, Android'de lisans test hesabı kullanılır. Gerçek kart kullanılmaz.</small></p>
+
+<h2>7. Kesintiler ve dayanıklılık</h2>
+<ul class="box">
+<li>Bölüm ortasında arka plana al → geri dön: oyun kaldığı yerden devam ediyor.</li>
+<li>Reklam izledikten, gelen aramadan ve Kontrol Merkezi'nden sonra ses geri geliyor.</li>
+<li>Arka planda müzik çalarken oyun açılıyor: iki ses birlikte çalıyor, müzik kesilmiyor.</li>
+<li>Uçak modunda açılış: oyun açılıyor, bölümler oynanıyor.</li>
+<li>Bölüm ortasında uygulamayı zorla kapat → yeniden aç: çökme yok, ilerleme kaybı yok.</li>
+<li>Düşük cihazda 10 dakika oyun: belirgin kasma, ısınma veya çökme yok.</li>
+</ul>
+
+<h2>8. Dil, görsel ve erişilebilirlik</h2>
+<ul class="box">
+<li>Cihaz dili TR, EN, FR, ES: metinler doğru dilde, taşma veya kesilme yok.</li>
+<li>Çentikli ve küçük ekranlarda üst/alt öğeler güvenli alanın içinde.</li>
+<li>Patlama ve kutlama efektlerinde hızlı yanıp sönen flaş yok.</li>
+<li>Renk ayrımı yalnız renge dayanmıyor: oklar ok yönü ve işaretiyle de okunabiliyor.</li>
+</ul>
+
+<h2>9. Hata bildirimi</h2>
+<p>Her hata için: <b>cihaz + işletim sistemi</b>, <b>build</b> (1.0.14/25 veya vc15), <b>bölüm no</b>, <b>adımlar</b>, <b>beklenen / gerçekleşen</b>, <b>ekran kaydı</b>.</p>
+<table>
+<tr><th>Seviye</th><th>Tanım</th><th>Örnek</th></tr>
+<tr><td>Blocker</td><td>Yayını durdurur</td><td>Çökme, açılmama, ilerleme kaybı, satın alma alınıp verilmemesi</td></tr>
+<tr><td>Major</td><td>Önemli özellik bozuk</td><td>Ödül verilmiyor, ekran takılıyor, ses kalıcı gidiyor</td></tr>
+<tr><td>Minor</td><td>Görsel / metin</td><td>Yazı taşması, hizalama, çeviri hatası</td></tr>
+</table>
+
+<h2>10. Çıkış kriteri</h2>
+<ul>
+<li>Açık Blocker ve Major yok.</li>
+<li>Bölüm 2 (bu sürümde değişenler) tüm cihazlarda geçti.</li>
+<li>Smoke test iOS ve Android'de geçti.</li>
+</ul>
+</body></html>

@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html><head><title>Paste → Trace → Level Code</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#0a0e1a;color:#e2e8f0;font-family:'Inter',system-ui;display:flex;flex-direction:column;height:100vh}
+.header{padding:12px 20px;background:#111827;border-bottom:1px solid rgba(255,255,255,.06);display:flex;align-items:center;gap:12px}
+.header h1{font-size:16px;font-weight:700;background:linear-gradient(135deg,#3b82f6,#a855f7);-webkit-background-clip:text;-webkit-text-fill-color:transparent}
+.main{flex:1;display:flex;gap:0;overflow:hidden}
+.left{flex:1;display:flex;align-items:center;justify-content:center;position:relative;background:radial-gradient(ellipse at 50% 50%,rgba(59,130,246,.04),transparent 70%)}
+#dropZone{width:90%;height:85%;border:2px dashed rgba(255,255,255,.1);border-radius:16px;display:flex;align-items:center;justify-content:center;font-size:20px;color:#4a5568;transition:all .2s;cursor:pointer;flex-direction:column;gap:8px}
+#dropZone.has{border:none}
+#dropZone img{max-width:100%;max-height:100%;object-fit:contain;border-radius:8px}
+#dropZone .hint{font-size:13px;color:#64748b}
+.right{width:400px;background:#111827;border-left:1px solid rgba(255,255,255,.06);display:flex;flex-direction:column}
+.status{padding:14px 16px;border-bottom:1px solid rgba(255,255,255,.06);font-size:13px;font-weight:600}
+.status.ok{background:rgba(34,197,94,.1);color:#22c55e}
+.status.loading{background:rgba(59,130,246,.1);color:#3b82f6}
+.status.err{background:rgba(239,68,68,.1);color:#ef4444}
+.status.waiting{background:transparent;color:#64748b}
+#output{flex:1;overflow-y:auto;padding:12px;font:12px/1.5 'JetBrains Mono',monospace;color:#06b6d4;white-space:pre-wrap;background:#0a0e1a}
+.actions{padding:12px;border-top:1px solid rgba(255,255,255,.06);display:flex;gap:8px}
+.btn{padding:8px 16px;border:1px solid rgba(255,255,255,.08);border-radius:8px;font-size:12px;font-weight:600;cursor:pointer;background:#1a2035;color:#e2e8f0;font-family:'Inter',sans-serif;transition:all .15s}
+.btn:hover{background:#1e293b}
+.btn-primary{background:#3b82f6;border-color:#3b82f6;color:#fff}
+.btn-primary:hover{background:#2563eb}
+</style></head>
+<body>
+<div class="header">
+  <h1>📸 Paste Screenshot → Auto Trace</h1>
+  <span style="font-size:12px;color:#64748b">Ctrl+V or drag image • Auto-saves & traces</span>
+</div>
+<div class="main">
+  <div class="left">
+    <div id="dropZone">
+      <div>📋 Ctrl+V to paste</div>
+      <div class="hint">or drag & drop an image</div>
+    </div>
+  </div>
+  <div class="right">
+    <div class="status waiting" id="status">Waiting for image…</div>
+    <div id="output">Paste or drop a screenshot to begin.
+
+The image will be:
+1. Saved to public/level-ref.png
+2. Traced with fast-trace.mjs
+3. Level code generated here
+
+Then just tell the AI to run:
+  node scripts/fast-trace.mjs public/level-ref.png --id N
+</div>
+    <div class="actions">
+      <button class="btn" onclick="copyOutput()">📋 Copy Code</button>
+      <button class="btn btn-primary" onclick="document.getElementById('fileInput').click()">📂 Open File</button>
+      <input type="file" id="fileInput" accept="image/*" style="display:none" onchange="handleFile(this.files[0])">
+    </div>
+  </div>
+</div>
+
+<script>
+async function handleImage(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const dz = document.getElementById('dropZone');
+  dz.innerHTML = '<img src="'+url+'">';
+  dz.classList.add('has');
+  
+  setStatus('loading', '⏳ Saving image…');
+  
+  const formData = new FormData();
+  formData.append('image', blob, name || 'level-ref.png');
+  formData.append('filename', name || 'level-ref.png');
+  
+  try {
+    const resp = await fetch('/api/trace-level', { method: 'POST', body: formData });
+    const result = await resp.json();
+    
+    if (result.success) {
+      setStatus('ok', '✅ Saved: ' + result.filename + ' (' + Math.round(result.size/1024) + 'KB)');
+      document.getElementById('output').textContent = 
+        'Image saved to: public/' + result.filename + '\n\n' +
+        'Now run this command:\n\n' +
+        '  node scripts/fast-trace.mjs public/' + result.filename + ' --id LEVEL_ID\n\n' +
+        'Or tell the AI: "trace public/' + result.filename + ' as level N"';
+    } else {
+      setStatus('err', '❌ ' + result.error);
+    }
+  } catch(err) {
+    setStatus('err', '❌ Upload failed: ' + err.message);
+  }
+}
+
+function handleFile(file) {
+  if (file && file.type.startsWith('image/')) handleImage(file, file.name);
+}
+
+function setStatus(cls, text) {
+  const el = document.getElementById('status');
+  el.className = 'status ' + cls;
+  el.textContent = text;
+}
+
+function copyOutput() {
+  const text = document.getElementById('output').textContent;
+  navigator.clipboard.writeText(text).then(() => alert('Copied!')).catch(() => {});
+}
+
+// Paste handler
+document.addEventListener('paste', e => {
+  const items = e.clipboardData?.items;
+  if (!items) return;
+  for (const item of items) {
+    if (item.type.startsWith('image/')) {
+      handleImage(item.getAsFile(), 'level-ref.png');
+      return;
+    }
+  }
+});
+
+// Drag & drop
+const dz = document.getElementById('dropZone');
+dz.addEventListener('dragover', e => { e.preventDefault(); dz.style.borderColor = '#3b82f6'; });
+dz.addEventListener('dragleave', () => { dz.style.borderColor = 'rgba(255,255,255,.1)'; });
+dz.addEventListener('drop', e => { e.preventDefault(); handleFile(e.dataTransfer.files[0]); });
+</script>
+</body></html>

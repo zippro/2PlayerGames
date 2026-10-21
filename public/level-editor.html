@@ -1,0 +1,1902 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Arrow Puzzle — Level Editor</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg-primary: #0a0e1a;
+    --bg-secondary: #111827;
+    --bg-card: #1a2035;
+    --bg-hover: #1e293b;
+    --border: rgba(255,255,255,0.07);
+    --border-active: rgba(99,179,237,0.4);
+    --text-primary: #e2e8f0;
+    --text-secondary: #94a3b8;
+    --text-muted: #64748b;
+    --accent: #3b82f6;
+    --accent-glow: rgba(59,130,246,0.15);
+    --success: #22c55e;
+    --success-glow: rgba(34,197,94,0.12);
+    --danger: #ef4444;
+    --danger-glow: rgba(239,68,68,0.12);
+    --warning: #f59e0b;
+    --warning-glow: rgba(245,158,11,0.12);
+    --purple: #a855f7;
+    --cyan: #06b6d4;
+  }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: var(--bg-primary);
+    font-family: 'Inter', system-ui, sans-serif;
+    color: var(--text-primary);
+    overflow: hidden;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    user-select: none;
+  }
+
+  /* ── Header ── */
+  #header {
+    background: var(--bg-secondary);
+    border-bottom: 1px solid var(--border);
+    padding: 7px 14px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    z-index: 100;
+    flex-shrink: 0;
+    flex-wrap: wrap;
+  }
+  #header h1 {
+    font-size: 14px;
+    font-weight: 800;
+    background: linear-gradient(135deg, var(--accent), var(--purple));
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    letter-spacing: -0.3px;
+    white-space: nowrap;
+  }
+  .divider { width: 1px; height: 22px; background: var(--border); flex-shrink: 0; }
+
+  .ctrl-group { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+  .ctrl-group label {
+    font-size: 10px; color: var(--text-muted); font-weight: 600;
+    text-transform: uppercase; letter-spacing: 0.5px;
+  }
+  .ctrl-group input[type=number] {
+    width: 46px; background: var(--bg-primary); color: var(--cyan);
+    border: 1px solid var(--border); border-radius: 6px; padding: 4px 6px;
+    font-size: 12px; font-family: 'JetBrains Mono', monospace; text-align: center;
+    transition: border-color 0.15s;
+  }
+  .ctrl-group input[type=number]:focus {
+    border-color: var(--accent); outline: none; box-shadow: 0 0 0 2px var(--accent-glow);
+  }
+
+  .btn {
+    padding: 5px 11px; border: 1px solid var(--border); border-radius: 6px;
+    font-size: 11px; font-weight: 600; font-family: 'Inter', sans-serif; cursor: pointer;
+    transition: all 0.12s; background: var(--bg-card); color: var(--text-primary);
+    display: inline-flex; align-items: center; gap: 4px; white-space: nowrap;
+  }
+  .btn:hover { background: var(--bg-hover); border-color: rgba(255,255,255,0.14); }
+  .btn:active { transform: scale(0.97); }
+  .btn:disabled { opacity: 0.35; cursor: not-allowed; }
+  .btn-sm { padding: 4px 8px; font-size: 10px; }
+  .btn-accent { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn-accent:hover { background: #2563eb; }
+  .btn-success { background: rgba(34,197,94,0.14); border-color: rgba(34,197,94,0.35); color: var(--success); }
+  .btn-success:hover { background: rgba(34,197,94,0.24); }
+  .btn-danger { background: rgba(239,68,68,0.1); border-color: rgba(239,68,68,0.25); color: var(--danger); }
+  .btn-danger:hover { background: rgba(239,68,68,0.2); }
+  .btn-purple { background: rgba(168,85,247,0.12); border-color: rgba(168,85,247,0.3); color: var(--purple); }
+  .btn-purple:hover { background: rgba(168,85,247,0.2); }
+  .btn-warning { background: rgba(245,158,11,0.12); border-color: rgba(245,158,11,0.3); color: var(--warning); }
+  .btn-warning:hover { background: rgba(245,158,11,0.2); }
+  .btn-active { background: var(--accent) !important; border-color: var(--accent) !important; color: #fff !important; box-shadow: 0 0 10px var(--accent-glow); }
+
+  /* segmented toggle */
+  .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 7px; overflow: hidden; }
+  .seg button {
+    padding: 5px 12px; border: none; background: var(--bg-card); color: var(--text-secondary);
+    font-size: 11px; font-weight: 600; cursor: pointer; transition: all 0.12s;
+  }
+  .seg button + button { border-left: 1px solid var(--border); }
+  .seg button.on { background: var(--accent); color: #fff; }
+  .seg button:hover:not(.on) { background: var(--bg-hover); color: var(--text-primary); }
+
+  /* dirty dot */
+  #dirtyDot {
+    width: 8px; height: 8px; border-radius: 50%; background: var(--warning);
+    box-shadow: 0 0 8px var(--warning); display: none;
+  }
+  #dirtyDot.show { display: inline-block; }
+
+  /* ── Main Layout ── */
+  #main { flex: 1; display: flex; overflow: hidden; }
+
+  #canvasWrap {
+    flex: 1; position: relative; overflow: hidden;
+    background:
+      radial-gradient(ellipse at 30% 20%, rgba(59,130,246,0.04) 0%, transparent 50%),
+      radial-gradient(ellipse at 70% 80%, rgba(168,85,247,0.03) 0%, transparent 50%),
+      var(--bg-primary);
+  }
+  canvas { position: absolute; top: 0; left: 0; }
+
+  /* floating hint chips on canvas */
+  #modeHint {
+    position: absolute; bottom: 12px; left: 12px; z-index: 20;
+    background: rgba(10,14,26,0.82); border: 1px solid var(--border); border-radius: 8px;
+    padding: 8px 12px; font-size: 11px; color: var(--text-secondary); line-height: 1.6;
+    backdrop-filter: blur(8px); max-width: 360px; pointer-events: none;
+  }
+  #modeHint b { color: var(--text-primary); }
+  #zoomCtrls {
+    position: absolute; top: 12px; right: 12px; z-index: 20; display: flex; gap: 4px;
+  }
+  #zoomCtrls .btn { background: rgba(10,14,26,0.82); backdrop-filter: blur(8px); }
+
+  /* ── Side Panel ── */
+  #panel {
+    width: 320px; background: var(--bg-secondary); border-left: 1px solid var(--border);
+    display: flex; flex-direction: column; flex-shrink: 0; z-index: 50; overflow-y: auto;
+    scrollbar-width: thin; scrollbar-color: rgba(255,255,255,0.1) transparent;
+  }
+  .panel-section { border-bottom: 1px solid var(--border); }
+  .panel-section-header {
+    padding: 9px 14px; font-size: 10.5px; font-weight: 700; color: var(--text-muted);
+    text-transform: uppercase; letter-spacing: 0.8px; display: flex;
+    justify-content: space-between; align-items: center; background: rgba(255,255,255,0.015);
+  }
+  .panel-section-body { padding: 10px; }
+
+  /* ── Validation status ── */
+  #validGrid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .vchip {
+    display: flex; align-items: center; gap: 7px; padding: 8px 10px; border-radius: 7px;
+    font-size: 11px; font-weight: 600; background: var(--bg-card); border: 1px solid var(--border);
+  }
+  .vchip .vico { font-size: 14px; }
+  .vchip.ok { background: var(--success-glow); border-color: rgba(34,197,94,0.3); color: var(--success); }
+  .vchip.warn { background: var(--warning-glow); border-color: rgba(245,158,11,0.3); color: var(--warning); }
+  .vchip.fail { background: var(--danger-glow); border-color: rgba(239,68,68,0.3); color: var(--danger); }
+  .vchip.idle { color: var(--text-muted); }
+  #solveDetail {
+    margin-top: 8px; font-size: 10px; color: var(--text-muted);
+    font-family: 'JetBrains Mono', monospace; line-height: 1.5; word-break: break-all;
+  }
+
+  /* ── Selected arrow inspector ── */
+  #inspectorEmpty { padding: 14px; color: var(--text-muted); font-size: 11px; text-align: center; line-height: 1.6; }
+  .insp-row { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+  .insp-row .insp-id {
+    font-family: 'JetBrains Mono', monospace; font-weight: 700; font-size: 13px;
+    padding: 3px 9px; border-radius: 6px; color: #fff;
+  }
+  .op-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; margin-bottom: 10px; }
+  .op-btn {
+    padding: 7px 4px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg-card);
+    color: var(--text-secondary); font-size: 10px; font-weight: 600; cursor: pointer;
+    transition: all 0.12s; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 2px;
+  }
+  .op-btn:hover { border-color: var(--accent); color: var(--text-primary); background: var(--bg-hover); }
+  .op-btn .op-ico { font-size: 15px; }
+  .op-btn.danger:hover { border-color: var(--danger); color: var(--danger); }
+
+  /* point editor */
+  #pointEditor { display: flex; flex-direction: column; gap: 4px; max-height: 220px; overflow-y: auto; scrollbar-width: thin; }
+  .pt-row {
+    display: flex; align-items: center; gap: 5px; padding: 3px 4px; border-radius: 6px;
+    font-family: 'JetBrains Mono', monospace; font-size: 11px;
+  }
+  .pt-row:hover { background: var(--bg-hover); }
+  .pt-row.tail { background: rgba(59,130,246,0.06); }
+  .pt-row.tip { background: rgba(239,68,68,0.06); }
+  .pt-row .pt-label { width: 30px; color: var(--text-muted); font-size: 9px; }
+  .pt-row input {
+    width: 42px; background: var(--bg-primary); color: var(--cyan); border: 1px solid var(--border);
+    border-radius: 5px; padding: 3px 4px; font-size: 11px; font-family: 'JetBrains Mono', monospace; text-align: center;
+  }
+  .pt-row input:focus { border-color: var(--accent); outline: none; }
+  .pt-row .pt-mini {
+    margin-left: auto; display: flex; gap: 2px;
+  }
+  .pt-mini button {
+    width: 20px; height: 20px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-card);
+    color: var(--text-muted); cursor: pointer; font-size: 11px; line-height: 1; padding: 0;
+  }
+  .pt-mini button:hover { color: var(--text-primary); border-color: var(--accent); }
+  .pt-mini button.del:hover { color: var(--danger); border-color: var(--danger); }
+
+  /* ── Arrow List ── */
+  #arrowListWrap { max-height: 260px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,0.1) transparent; }
+  .arrow-item {
+    padding: 6px 10px; margin: 2px 6px; border-radius: 6px; font-size: 11px;
+    font-family: 'JetBrains Mono', monospace; border-left: 3px solid; cursor: pointer;
+    transition: all 0.1s; display: flex; justify-content: space-between; align-items: center; color: var(--text-secondary);
+  }
+  .arrow-item:hover { background: var(--bg-hover); color: var(--text-primary); }
+  .arrow-item.selected { background: rgba(59,130,246,0.14); color: var(--text-primary); }
+  .arrow-item .ai-pts { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .arrow-item .del-btn {
+    color: var(--danger); cursor: pointer; opacity: 0; transition: opacity 0.15s;
+    font-size: 13px; padding: 0 2px; font-weight: 700; flex-shrink: 0;
+  }
+  .arrow-item:hover .del-btn { opacity: 0.6; }
+  .arrow-item .del-btn:hover { opacity: 1; }
+
+  /* ── Export / import ── */
+  #exportArea {
+    width: 100%; height: 110px; background: var(--bg-primary); color: var(--cyan);
+    border: 1px solid var(--border); border-radius: 6px; padding: 8px;
+    font: 11px/1.4 'JetBrains Mono', monospace; resize: vertical; outline: none;
+  }
+  #exportArea:focus { border-color: var(--accent); }
+  #importRow { display: flex; gap: 4px; }
+  #importRow input {
+    flex: 1; background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border);
+    border-radius: 6px; padding: 5px 8px; font-size: 12px; font-family: 'JetBrains Mono', monospace;
+  }
+  #importRow input:focus { border-color: var(--accent); outline: none; }
+
+  .preset-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+  .preset-btn {
+    padding: 6px 4px; border: 1px solid var(--border); border-radius: 6px; font-size: 10px;
+    font-weight: 600; cursor: pointer; text-align: center; background: var(--bg-card);
+    color: var(--text-secondary); transition: all 0.15s;
+  }
+  .preset-btn:hover { border-color: var(--accent); color: var(--text-primary); }
+  .preset-btn .preset-label { font-size: 9px; color: var(--text-muted); display: block; margin-top: 1px; }
+
+  /* ── Difficulty ── */
+  #diffChips { display: flex; align-items: center; gap: 8px; margin-bottom: 9px; }
+  .diff-now {
+    display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 8px;
+    font-size: 12px; font-weight: 700; border: 1px solid;
+  }
+  .diff-now .diff-sub { font-size: 9px; font-weight: 600; opacity: 0.7; text-transform: uppercase; letter-spacing: 0.4px; }
+  .diff-btns { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+  .diff-btn {
+    padding: 6px 4px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-card);
+    color: var(--text-secondary); font-size: 10px; font-weight: 600; cursor: pointer; transition: all 0.12s; text-align: center;
+  }
+  .diff-btn:hover { color: var(--text-primary); background: var(--bg-hover); }
+  .diff-btn.on { color: #fff; border-width: 1.5px; }
+
+  /* ── Left sidebar: level list ── */
+  #leftPanel {
+    width: 248px; flex-shrink: 0; background: var(--bg-secondary); border-right: 1px solid var(--border);
+    display: flex; flex-direction: column; min-height: 0; z-index: 50;
+  }
+  #leftPanel.collapsed { display: none; }
+  #canvasWrap { min-width: 0; }
+  #leftToggle.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  #leftHeader {
+    padding: 9px 12px; font-size: 11px; font-weight: 700; color: var(--text-muted);
+    text-transform: uppercase; letter-spacing: 0.8px; display: flex; justify-content: space-between;
+    align-items: center; background: rgba(255,255,255,0.015); border-bottom: 1px solid var(--border); flex-shrink: 0;
+  }
+
+  /* ── Level browser ── */
+  #browserSearch {
+    margin: 8px 8px 6px; width: calc(100% - 16px); background: var(--bg-primary); color: var(--text-primary);
+    border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font-size: 12px;
+    font-family: 'JetBrains Mono', monospace; flex-shrink: 0;
+  }
+  #browserSearch:focus { border-color: var(--accent); outline: none; }
+  #levelBrowser {
+    flex: 1; min-height: 0; margin: 0 6px; overflow-y: auto; scrollbar-width: thin;
+    scrollbar-color: rgba(255,255,255,0.14) transparent;
+    border-top: 1px solid var(--border); background: var(--bg-primary);
+    border-radius: 8px 8px 0 0;
+  }
+  .lv-row {
+    display: flex; align-items: center; gap: 6px; padding: 6px 8px; font-size: 11px; cursor: pointer;
+    border-bottom: 1px solid rgba(255,255,255,0.03); transition: background 0.1s; font-family: 'JetBrains Mono', monospace;
+  }
+  .lv-row:last-child { border-bottom: none; }
+  .lv-row:hover { background: var(--bg-hover); }
+  .lv-row.cur { background: rgba(59,130,246,0.16); box-shadow: inset 3px 0 0 var(--accent); }
+  .lv-row.draghover { box-shadow: inset 0 2px 0 var(--cyan); }
+  .lv-handle { color: var(--text-muted); cursor: grab; font-size: 13px; flex-shrink: 0; }
+  .lv-handle:active { cursor: grabbing; }
+  .lv-id { color: var(--cyan); font-weight: 700; width: 34px; flex-shrink: 0; }
+  .lv-meta { color: var(--text-secondary); flex-shrink: 0; }
+  .lv-dim { color: var(--text-muted); }
+  .lv-diff {
+    margin-left: auto; padding: 2px 7px; border-radius: 20px; font-size: 9px; font-weight: 700;
+    border: 1px solid; white-space: nowrap; flex-shrink: 0;
+  }
+  .lv-diff.auto { opacity: 0.72; }
+  .lv-move { display: flex; flex-direction: column; gap: 1px; flex-shrink: 0; }
+  .lv-move button {
+    width: 18px; height: 13px; border: 1px solid var(--border); border-radius: 3px; background: var(--bg-card);
+    color: var(--text-muted); cursor: pointer; font-size: 7px; line-height: 1; padding: 0; display: flex; align-items: center; justify-content: center;
+  }
+  .lv-move button:hover { color: var(--accent); border-color: var(--accent); }
+  .lv-empty { padding: 16px; color: var(--text-muted); font-size: 11px; text-align: center; }
+  .browser-toolbar { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; }
+  .browser-hint { font-size: 9px; color: var(--text-muted); padding: 6px 8px; text-align: center; flex-shrink: 0; border-top: 1px solid var(--border); }
+
+  /* ── Grid size control ── */
+  .gridsize-row { display: flex; align-items: center; gap: 6px; margin-bottom: 7px; }
+  .gs-label { width: 50px; font-size: 11px; color: var(--text-secondary); font-weight: 600; }
+  .gs-btn {
+    width: 30px; height: 30px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg-card);
+    color: var(--text-primary); font-size: 17px; cursor: pointer; line-height: 1; flex-shrink: 0;
+    display: flex; align-items: center; justify-content: center; transition: all 0.12s;
+  }
+  .gs-btn:hover { border-color: var(--accent); background: var(--bg-hover); }
+  .gs-btn:active { transform: scale(0.94); }
+  .gridsize-row input {
+    flex: 1; min-width: 0; background: var(--bg-primary); color: var(--cyan); border: 1px solid var(--border);
+    border-radius: 7px; padding: 6px; text-align: center; font-family: 'JetBrains Mono', monospace;
+    font-size: 14px; font-weight: 600;
+  }
+  .gridsize-row input:focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 2px var(--accent-glow); }
+  .gridsize-actions { display: flex; gap: 5px; margin: 9px 0 4px; }
+  .gridsize-actions .btn { flex: 1; justify-content: center; }
+  .gs-shift-label { font-size: 9px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; margin: 6px 0 5px; }
+  .gs-shiftpad { display: flex; flex-direction: column; align-items: center; gap: 3px; }
+  .gs-shiftrow { display: flex; gap: 3px; }
+  .gs-shiftpad button {
+    width: 32px; height: 27px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-card);
+    color: var(--text-secondary); cursor: pointer; font-size: 12px; transition: all 0.12s; display: flex; align-items: center; justify-content: center;
+  }
+  .gs-shiftpad button:hover { border-color: var(--accent); color: var(--text-primary); background: var(--bg-hover); }
+
+  .collapse-body { display: none; }
+  .collapse-body.open { display: block; }
+  .panel-section-header.clickable { cursor: pointer; }
+  .panel-section-header.clickable:hover { color: var(--text-secondary); }
+  .chev { transition: transform 0.2s; }
+  .chev.open { transform: rotate(90deg); }
+
+  /* ── Toast ── */
+  #toast {
+    position: fixed; top: 54px; left: 50%; transform: translateX(-50%) translateY(-20px); z-index: 1000;
+    background: var(--bg-card); color: var(--text-primary); padding: 10px 24px; border-radius: 10px;
+    font-size: 13px; font-weight: 600; box-shadow: 0 8px 32px rgba(0,0,0,0.5); border: 1px solid var(--border);
+    opacity: 0; transition: all 0.3s cubic-bezier(0.4,0,0.2,1); pointer-events: none; backdrop-filter: blur(12px);
+  }
+  #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  #toast.ok { border-color: rgba(34,197,94,0.4); }
+  #toast.err { border-color: rgba(239,68,68,0.4); }
+
+  /* ── Status Bar ── */
+  #statusBar {
+    background: var(--bg-secondary); padding: 4px 14px; font-size: 11px; display: flex;
+    justify-content: space-between; border-top: 1px solid var(--border); flex-shrink: 0; z-index: 100; gap: 12px;
+  }
+  .status-left { color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .status-right { color: var(--text-muted); font-family: 'JetBrains Mono', monospace; flex-shrink: 0; }
+  .kbd {
+    display: inline-block; padding: 1px 5px; border-radius: 3px; font-size: 9px;
+    font-family: 'JetBrains Mono', monospace; background: rgba(255,255,255,0.06);
+    border: 1px solid rgba(255,255,255,0.1); color: var(--text-muted); margin: 0 1px;
+  }
+
+  /* ── Help overlay ── */
+  #helpOverlay {
+    position: fixed; inset: 0; background: rgba(5,8,15,0.78); backdrop-filter: blur(6px); z-index: 2000;
+    display: none; align-items: center; justify-content: center;
+  }
+  #helpOverlay.show { display: flex; }
+  #helpCard {
+    background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 14px;
+    padding: 24px 28px; max-width: 620px; width: 92%; max-height: 84vh; overflow-y: auto;
+    box-shadow: 0 24px 80px rgba(0,0,0,0.6);
+  }
+  #helpCard h2 { font-size: 18px; margin-bottom: 4px; background: linear-gradient(135deg, var(--accent), var(--purple)); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+  #helpCard .help-sub { color: var(--text-muted); font-size: 12px; margin-bottom: 18px; }
+  .help-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
+  .help-group h3 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--accent); margin-bottom: 8px; }
+  .help-row { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; padding: 3px 0; color: var(--text-secondary); }
+  .help-row span:last-child { color: var(--text-muted); text-align: right; }
+</style>
+</head>
+<body>
+
+<!-- Header -->
+<div id="header">
+  <h1>⬡ Arrow Editor</h1>
+  <span id="dirtyDot" title="Unsaved changes"></span>
+  <div class="divider"></div>
+
+  <button class="btn btn-sm on" id="leftToggle" onclick="toggleLeft()" title="Show/hide level list">☰ Levels</button>
+  <div class="divider"></div>
+
+  <!-- Level navigation -->
+  <div class="ctrl-group">
+    <button class="btn btn-sm" onclick="navLevel(-1)" title="Previous level">◀</button>
+    <label>Lvl</label>
+    <input type="number" id="levelId" value="1" min="1" max="999" style="width:56px" title="Level ID">
+    <button class="btn btn-sm" onclick="navLevel(1)" title="Next level">▶</button>
+    <button class="btn btn-sm btn-accent" onclick="loadCurrentLevel()" title="Load this level">Load</button>
+    <button class="btn btn-sm" onclick="newLevel()" title="Start a fresh level">＋ New</button>
+  </div>
+  <div class="divider"></div>
+
+  <div class="ctrl-group">
+    <label>W</label><input type="number" id="gridW" value="10" min="2" max="80">
+    <label>H</label><input type="number" id="gridH" value="11" min="2" max="80">
+  </div>
+  <div class="divider"></div>
+
+  <!-- Mode -->
+  <div class="seg" id="modeSeg">
+    <button id="modeEdit" class="on" onclick="setMode('edit')">✥ Edit</button>
+    <button id="modeDraw" onclick="setMode('draw')">✏️ Draw</button>
+  </div>
+  <div class="divider"></div>
+
+  <button class="btn" onclick="undo()" title="Undo (Ctrl+Z)">↩</button>
+  <button class="btn" onclick="redo()" title="Redo (Ctrl+Y)">↪</button>
+  <div class="divider"></div>
+
+  <button class="btn btn-success" onclick="saveLevel()" title="Save to source (Ctrl+S)">💾 Save</button>
+  <button class="btn btn-purple" onclick="generateRandom()" title="Random level (R)">🎲</button>
+  <button class="btn btn-danger" onclick="clearAll()" title="Clear all">🗑</button>
+  <button class="btn" onclick="toggleHelp()" title="Shortcuts (?)">?</button>
+</div>
+
+<!-- Main -->
+<div id="main">
+  <!-- Left: Level list -->
+  <div id="leftPanel">
+    <div id="leftHeader">
+      <span>Levels <span id="browserCount" style="color:var(--cyan)"></span></span>
+      <div style="display:flex;gap:4px">
+        <button class="btn btn-sm" onclick="newLevel()" title="New level">＋</button>
+        <button class="btn btn-sm" onclick="refreshBrowser()" title="Reload list">↻</button>
+      </div>
+    </div>
+    <input type="text" id="browserSearch" placeholder="Filter: id, 8x9, difficulty…" oninput="browserFilter=this.value;renderBrowser()">
+    <div id="levelBrowser"><div class="lv-empty">Loading…</div></div>
+    <div class="browser-hint">Click to load · ▲▼ or drag ⠿ to reorder</div>
+  </div>
+
+  <div id="canvasWrap">
+    <canvas id="canvas"></canvas>
+    <div id="zoomCtrls">
+      <button class="btn btn-sm" onclick="zoomBy(1.2)">＋</button>
+      <button class="btn btn-sm" onclick="zoomBy(0.83)">－</button>
+      <button class="btn btn-sm" onclick="fitGridToView();render()" title="Fit (F)">⤢ Fit</button>
+    </div>
+    <div id="modeHint"></div>
+  </div>
+
+  <!-- Side Panel -->
+  <div id="panel">
+    <!-- Validation -->
+    <div class="panel-section">
+      <div class="panel-section-header">Validation</div>
+      <div class="panel-section-body">
+        <div id="validGrid">
+          <div class="vchip idle" id="vSolve"><span class="vico">⬡</span><span>Solver</span></div>
+          <div class="vchip idle" id="vOrtho"><span class="vico">⬡</span><span>Ortho</span></div>
+          <div class="vchip idle" id="vBounds"><span class="vico">⬡</span><span>Bounds</span></div>
+          <div class="vchip idle" id="vOverlap"><span class="vico">⬡</span><span>Overlap</span></div>
+        </div>
+        <div id="solveDetail"></div>
+      </div>
+    </div>
+
+    <!-- Grid size -->
+    <div class="panel-section">
+      <div class="panel-section-header">
+        <span>Grid Size</span>
+        <span id="gridSizeMeta" style="font-weight:700;text-transform:none;letter-spacing:0;color:var(--cyan)"></span>
+      </div>
+      <div class="panel-section-body">
+        <div class="gridsize-row">
+          <span class="gs-label">Width</span>
+          <button class="gs-btn" onclick="resizeGrid(-1,0)" title="Narrower (remove right column)">−</button>
+          <input type="number" id="gridWInput" min="2" max="80" onchange="setGridSize(this.value,null)">
+          <button class="gs-btn" onclick="resizeGrid(1,0)" title="Wider (add right column)">+</button>
+        </div>
+        <div class="gridsize-row">
+          <span class="gs-label">Height</span>
+          <button class="gs-btn" onclick="resizeGrid(0,-1)" title="Shorter (remove bottom row)">−</button>
+          <input type="number" id="gridHInput" min="2" max="80" onchange="setGridSize(null,this.value)">
+          <button class="gs-btn" onclick="resizeGrid(0,1)" title="Taller (add bottom row)">+</button>
+        </div>
+        <div class="gridsize-actions">
+          <button class="btn btn-sm" onclick="fitBoardToArrows()" title="Shrink board to exactly fit the arrows">⤢ Fit to arrows</button>
+          <button class="btn btn-sm" onclick="centerArrows()" title="Center all arrows on the board">◇ Center</button>
+        </div>
+        <div class="gs-shift-label">Move all arrows</div>
+        <div class="gs-shiftpad">
+          <button onclick="shiftAll(0,-1)" title="Move all up">▲</button>
+          <div class="gs-shiftrow">
+            <button onclick="shiftAll(-1,0)" title="Move all left">◀</button>
+            <button onclick="shiftAll(0,1)" title="Move all down">▼</button>
+            <button onclick="shiftAll(1,0)" title="Move all right">▶</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Difficulty -->
+    <div class="panel-section">
+      <div class="panel-section-header">
+        <span>Difficulty</span>
+        <span id="diffMeta" style="font-weight:600;text-transform:none;letter-spacing:0"></span>
+      </div>
+      <div class="panel-section-body">
+        <div id="diffChips"></div>
+        <div class="diff-btns" id="diffBtns"></div>
+      </div>
+    </div>
+
+    <!-- Selected arrow inspector -->
+    <div class="panel-section">
+      <div class="panel-section-header">
+        <span>Selected Arrow</span>
+        <span id="inspMeta" style="font-weight:600;text-transform:none;letter-spacing:0"></span>
+      </div>
+      <div class="panel-section-body" id="inspectorBody">
+        <div id="inspectorEmpty">No arrow selected.<br>Click an arrow in <b>Edit</b> mode to adjust it, or drag it to reposition.</div>
+        <div id="inspectorContent" style="display:none">
+          <div class="op-grid">
+            <div class="op-btn" onclick="opRotate()"><span class="op-ico">⟳</span>Rotate</div>
+            <div class="op-btn" onclick="opFlipH()"><span class="op-ico">⇄</span>Flip H</div>
+            <div class="op-btn" onclick="opFlipV()"><span class="op-ico">⇅</span>Flip V</div>
+            <div class="op-btn" onclick="opReverse()"><span class="op-ico">↺</span>Reverse</div>
+            <div class="op-btn" onclick="opDuplicate()"><span class="op-ico">⧉</span>Duplicate</div>
+            <div class="op-btn danger" onclick="opDelete()"><span class="op-ico">🗑</span>Delete</div>
+          </div>
+          <div style="font-size:10px;color:var(--text-muted);margin:2px 2px 4px;text-transform:uppercase;letter-spacing:0.5px;">Waypoints — tail → tip</div>
+          <div id="pointEditor"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Arrow list -->
+    <div class="panel-section">
+      <div class="panel-section-header">
+        <span>Arrows <span id="arrowCount" style="color:var(--cyan)">0</span></span>
+        <button class="btn btn-sm" onclick="renumberArrows()" title="Renumber a01..">↻ Renumber</button>
+      </div>
+      <div id="arrowListWrap"></div>
+    </div>
+
+    <!-- Grid presets -->
+    <div class="panel-section">
+      <div class="panel-section-header clickable" onclick="toggleCollapse('presetBody', this)">
+        <span>Grid Presets</span><span class="chev">▶</span>
+      </div>
+      <div class="panel-section-body collapse-body" id="presetBody">
+        <div class="preset-grid">
+          <div class="preset-btn" onclick="applyPreset(5,7)">5×7<span class="preset-label">Easy</span></div>
+          <div class="preset-btn" onclick="applyPreset(7,8)">7×8<span class="preset-label">Medium</span></div>
+          <div class="preset-btn" onclick="applyPreset(8,9)">8×9<span class="preset-label">Medium+</span></div>
+          <div class="preset-btn" onclick="applyPreset(9,10)">9×10<span class="preset-label">Hard</span></div>
+          <div class="preset-btn" onclick="applyPreset(10,11)">10×11<span class="preset-label">Hard+</span></div>
+          <div class="preset-btn" onclick="applyPreset(11,12)">11×12<span class="preset-label">Expert</span></div>
+          <div class="preset-btn" onclick="applyPreset(12,12)">12×12<span class="preset-label">Expert+</span></div>
+          <div class="preset-btn" onclick="applyPreset(13,13)">13×13<span class="preset-label">Master</span></div>
+          <div class="preset-btn" onclick="applyPreset(20,24)">20×24<span class="preset-label">Daily</span></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Import / Export -->
+    <div class="panel-section">
+      <div class="panel-section-header clickable" onclick="toggleCollapse('ioBody', this)">
+        <span>Import / Export</span><span class="chev">▶</span>
+      </div>
+      <div class="panel-section-body collapse-body" id="ioBody" style="display:flex;flex-direction:column;gap:6px;">
+        <div id="importRow">
+          <input type="text" id="importInput" placeholder="Level ID or paste JSON…">
+          <button class="btn btn-accent" onclick="importLevel()">Load</button>
+        </div>
+        <button class="btn btn-success" onclick="exportLevel()" style="width:100%">📋 Copy Level Code</button>
+        <textarea id="exportArea" readonly placeholder="Click 'Copy Level Code' to generate…"></textarea>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Toast -->
+<div id="toast"></div>
+
+<!-- Status Bar -->
+<div id="statusBar">
+  <span class="status-left" id="statusText"></span>
+  <span class="status-right" id="cursorInfo">—</span>
+</div>
+
+<!-- Help -->
+<div id="helpOverlay" onclick="if(event.target===this)toggleHelp()">
+  <div id="helpCard">
+    <h2>Level Editor — Controls</h2>
+    <div class="help-sub">A perfect little toolkit for adjusting Arrow Puzzle levels.</div>
+    <div class="help-cols">
+      <div class="help-group">
+        <h3>Edit Mode ✥</h3>
+        <div class="help-row"><span>Select arrow</span><span>Click</span></div>
+        <div class="help-row"><span>Move whole arrow</span><span>Drag body</span></div>
+        <div class="help-row"><span>Reshape</span><span>Drag a dot</span></div>
+        <div class="help-row"><span>Add bend</span><span>Dbl-click segment</span></div>
+        <div class="help-row"><span>Remove bend</span><span>Right-click dot</span></div>
+        <div class="help-row"><span>Nudge arrow</span><span class="kbd">↑↓←→</span></div>
+      </div>
+      <div class="help-group">
+        <h3>Draw Mode ✏️</h3>
+        <div class="help-row"><span>Place point</span><span>Click</span></div>
+        <div class="help-row"><span>Finish arrow</span><span class="kbd">Enter</span> / dbl-click</div>
+        <div class="help-row"><span>Undo point</span><span class="kbd">Z</span></div>
+        <div class="help-row"><span>Cancel</span><span class="kbd">Esc</span></div>
+      </div>
+      <div class="help-group">
+        <h3>Selected Arrow</h3>
+        <div class="help-row"><span>Rotate 90°</span><span class="kbd">R</span></div>
+        <div class="help-row"><span>Flip H / V</span><span class="kbd">H</span> / <span class="kbd">V</span></div>
+        <div class="help-row"><span>Duplicate</span><span class="kbd">Ctrl+D</span></div>
+        <div class="help-row"><span>Delete</span><span class="kbd">Del</span></div>
+      </div>
+      <div class="help-group">
+        <h3>General</h3>
+        <div class="help-row"><span>Save to source</span><span class="kbd">Ctrl+S</span></div>
+        <div class="help-row"><span>Undo / Redo</span><span class="kbd">Ctrl+Z</span>/<span class="kbd">Y</span></div>
+        <div class="help-row"><span>Toggle mode</span><span class="kbd">Tab</span></div>
+        <div class="help-row"><span>Fit view</span><span class="kbd">F</span></div>
+        <div class="help-row"><span>Pan</span><span>Scroll / drag empty</span></div>
+        <div class="help-row"><span>Zoom</span><span>Pinch / Ctrl+wheel</span></div>
+        <div class="help-row"><span>Prev / Next level</span><span class="kbd">[</span> / <span class="kbd">]</span></div>
+      </div>
+    </div>
+    <div style="text-align:right;margin-top:18px"><button class="btn btn-accent" onclick="toggleHelp()">Got it</button></div>
+  </div>
+</div>
+
+<script>
+// ═══════════════════════════════════════════════════════════════
+//  STATE
+// ═══════════════════════════════════════════════════════════════
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+
+let gridW = 10, gridH = 11;
+let arrows = [];            // { id, points: [[x,y],...] }
+let currentPoints = [];     // draw-mode WIP
+let arrowCounter = 1;
+let sel = -1;               // selected arrow index
+let selPoint = -1;          // selected waypoint index within sel
+let mode = 'edit';          // 'edit' | 'draw'
+let dirty = false;
+
+// undo/redo (snapshots of {gridW,gridH,arrows})
+let undoStack = [], redoStack = [];
+
+// view
+let viewX = 0, viewY = 0, viewScale = 1;
+const cellPx = 40;
+let isPanning = false, panStartX = 0, panStartY = 0, spaceDown = false;
+
+// pointer interaction state machine
+let pointer = { active:false, kind:null, ai:-1, pi:-1, downSX:0, downSY:0, downGX:0, downGY:0, moved:false, orig:null };
+let hoverGrid = [0,0];
+let dragGuide = null; // {x?, y?} alignment guides while dragging a point
+
+let solverTimeout = null;
+let lastNudge = 0;
+let levelsCache = null;
+
+const ARROW_COLORS = [
+  '#3b82f6','#ef4444','#22c55e','#a855f7','#f59e0b','#06b6d4',
+  '#ec4899','#f97316','#14b8a6','#8b5cf6','#84cc16','#e11d48',
+  '#0ea5e9','#d946ef','#eab308','#6366f1','#10b981','#fb923c',
+];
+const colorOf = i => ARROW_COLORS[i % ARROW_COLORS.length];
+
+// ── Difficulty (mirrors lib/arrowLevels.js) ──
+const DIFFICULTIES = [
+  { label: 'Easy',       color: '#50C878', max: 15 },
+  { label: 'Normal',     color: '#4A6CF7', max: 25 },
+  { label: 'Hard',       color: '#FF8C00', max: 50 },
+  { label: 'Very Hard',  color: '#FF4444', max: 90 },
+  { label: 'Super Hard', color: '#9B1DEA', max: Infinity },
+];
+let levelDifficulty = null;   // null = auto (derived from arrow count)
+const diffByLabel = l => DIFFICULTIES.find(d => d.label === l);
+const autoDiff = n => DIFFICULTIES.find(d => n <= d.max) || DIFFICULTIES[DIFFICULTIES.length - 1];
+const effectiveDiff = () => (levelDifficulty ? diffByLabel(levelDifficulty) : autoDiff(arrows.length));
+
+// ── Level browser state ──
+let levelMeta = [];
+let browserFilter = '';
+let dragFromIdx = -1;
+let reorderWarned = false;
+
+// ═══════════════════════════════════════════════════════════════
+//  COORDINATES
+// ═══════════════════════════════════════════════════════════════
+const S = () => cellPx * viewScale;
+function gridToScreen(gx, gy) { const s = S(); return [viewX + gx * s, viewY + gy * s]; }
+function screenToGridF(sx, sy) { const s = S(); return [(sx - viewX) / s, (sy - viewY) / s]; }
+function screenToGrid(sx, sy) { const [fx, fy] = screenToGridF(sx, sy); return [Math.round(fx), Math.round(fy)]; }
+function clampX(x){ return Math.max(0, Math.min(gridW - 1, x)); }
+function clampY(y){ return Math.max(0, Math.min(gridH - 1, y)); }
+
+function fitGridToView() {
+  const cw = canvas.width, ch = canvas.height;
+  const totalW = gridW * cellPx, totalH = gridH * cellPx;
+  viewScale = Math.min(cw / (totalW + 100), ch / (totalH + 100));
+  viewScale = Math.max(0.08, Math.min(5, viewScale));
+  viewX = (cw - (gridW - 1) * cellPx * viewScale) / 2;
+  viewY = (ch - (gridH - 1) * cellPx * viewScale) / 2;
+}
+function readGridParams() {
+  gridW = Math.max(2, Math.min(80, parseInt(document.getElementById('gridW').value) || 10));
+  gridH = Math.max(2, Math.min(80, parseInt(document.getElementById('gridH').value) || 11));
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  GEOMETRY HELPERS
+// ═══════════════════════════════════════════════════════════════
+function getArrowCells(arrow) {
+  const cells = new Set();
+  const pts = arrow.points;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [x1, y1] = pts[i], [x2, y2] = pts[i + 1];
+    const dx = Math.sign(x2 - x1), dy = Math.sign(y2 - y1);
+    let cx = x1, cy = y1;
+    while (cx !== x2 || cy !== y2) { cells.add(`${cx},${cy}`); cx += dx; cy += dy; }
+    cells.add(`${x2},${y2}`);
+  }
+  return cells;
+}
+function getEscapeDir(arrow) {
+  const pts = arrow.points;
+  const last = pts[pts.length - 1], prev = pts[pts.length - 2];
+  return { dx: Math.sign(last[0] - prev[0]), dy: Math.sign(last[1] - prev[1]) };
+}
+// distance from screen point to a screen segment
+function distToSeg(px, py, ax, ay, bx, by) {
+  const dx = bx - ax, dy = by - ay;
+  const len2 = dx*dx + dy*dy;
+  let t = len2 ? ((px-ax)*dx + (py-ay)*dy) / len2 : 0;
+  t = Math.max(0, Math.min(1, t));
+  const cx = ax + t*dx, cy = ay + t*dy;
+  return Math.hypot(px - cx, py - cy);
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  RENDER
+// ═══════════════════════════════════════════════════════════════
+function render() {
+  const wrap = document.getElementById('canvasWrap');
+  const cw = wrap.clientWidth, ch = wrap.clientHeight;
+  if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
+  ctx.clearRect(0, 0, cw, ch);
+  const s = S();
+
+  // checkerboard cells
+  for (let y = 0; y < gridH; y++) for (let x = 0; x < gridW; x++) {
+    const [sx, sy] = gridToScreen(x, y);
+    ctx.fillStyle = (x + y) % 2 === 0 ? 'rgba(255,255,255,0.015)' : 'rgba(255,255,255,0.028)';
+    ctx.fillRect(sx - s/2, sy - s/2, s, s);
+  }
+  // border
+  const [bx0, by0] = gridToScreen(0, 0);
+  ctx.strokeStyle = 'rgba(255,255,255,0.10)'; ctx.lineWidth = 1.2;
+  ctx.strokeRect(bx0 - s/2, by0 - s/2, gridW * s, gridH * s);
+  // grid lines
+  ctx.strokeStyle = 'rgba(255,255,255,0.045)'; ctx.lineWidth = 0.5;
+  for (let x = 0; x <= gridW; x++) { const sx = viewX + (x - 0.5) * s; ctx.beginPath(); ctx.moveTo(sx, by0 - s/2); ctx.lineTo(sx, by0 - s/2 + gridH*s); ctx.stroke(); }
+  for (let y = 0; y <= gridH; y++) { const sy = viewY + (y - 0.5) * s; ctx.beginPath(); ctx.moveTo(bx0 - s/2, sy); ctx.lineTo(bx0 - s/2 + gridW*s, sy); ctx.stroke(); }
+  // dots + edge labels
+  const dotR = Math.max(1, 2.4 * viewScale);
+  const showLabels = viewScale > 0.45;
+  for (let y = 0; y < gridH; y++) for (let x = 0; x < gridW; x++) {
+    const [sx, sy] = gridToScreen(x, y);
+    ctx.fillStyle = 'rgba(255,255,255,0.12)';
+    ctx.beginPath(); ctx.arc(sx, sy, dotR, 0, 7); ctx.fill();
+    if (showLabels) {
+      ctx.fillStyle = 'rgba(255,255,255,0.18)';
+      ctx.font = `${Math.max(7, 8*viewScale)}px 'JetBrains Mono', monospace`;
+      if (y === 0) { ctx.textAlign = 'center'; ctx.fillText(x, sx, sy - dotR*3 - 2); }
+      if (x === 0) { ctx.textAlign = 'right'; ctx.fillText(y, sx - dotR*3 - 2, sy + 3); }
+    }
+  }
+
+  // alignment guides while dragging a point
+  if (dragGuide) {
+    ctx.strokeStyle = 'rgba(34,197,94,0.5)'; ctx.lineWidth = 1; ctx.setLineDash([5,5]);
+    if (dragGuide.x != null) { const [gx] = gridToScreen(dragGuide.x, 0); ctx.beginPath(); ctx.moveTo(gx, by0 - s/2); ctx.lineTo(gx, by0 - s/2 + gridH*s); ctx.stroke(); }
+    if (dragGuide.y != null) { const [,gy] = gridToScreen(0, dragGuide.y); ctx.beginPath(); ctx.moveTo(bx0 - s/2, gy); ctx.lineTo(bx0 - s/2 + gridW*s, gy); ctx.stroke(); }
+    ctx.setLineDash([]);
+  }
+
+  // arrows
+  arrows.forEach((a, idx) => drawArrow(a.points, colorOf(idx), a.id, idx === sel, false));
+  // WIP
+  if (currentPoints.length > 0) drawArrow(currentPoints, '#ffffff', '…', false, true);
+
+  // draw preview line in draw mode
+  if (mode === 'draw' && currentPoints.length > 0) {
+    const last = currentPoints[currentPoints.length - 1];
+    const [gx, gy] = hoverGrid;
+    if (gx >= 0 && gy >= 0 && gx < gridW && gy < gridH && (gx !== last[0] || gy !== last[1])) {
+      const [lsx, lsy] = gridToScreen(last[0], last[1]);
+      const [sx, sy] = gridToScreen(gx, gy);
+      const aligned = gx === last[0] || gy === last[1];
+      ctx.strokeStyle = aligned ? 'rgba(255,255,255,0.35)' : 'rgba(239,68,68,0.5)';
+      ctx.lineWidth = 1.5; ctx.setLineDash([6,4]);
+      ctx.beginPath(); ctx.moveTo(lsx, lsy); ctx.lineTo(sx, sy); ctx.stroke(); ctx.setLineDash([]);
+    }
+  }
+}
+
+function drawArrow(points, color, label, highlight, isWip) {
+  if (points.length < 1) return;
+  const s = S();
+  const lineW = (highlight ? 4.5 : 3) * Math.max(0.5, Math.min(1.4, viewScale));
+
+  if (highlight) { ctx.shadowColor = color; ctx.shadowBlur = 14; }
+
+  // body
+  if (points.length >= 2) {
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.globalAlpha = isWip ? 0.7 : 1;
+    // per-segment colouring: red if non-orthogonal
+    for (let i = 0; i < points.length - 1; i++) {
+      const [ax, ay] = points[i], [bx, by] = points[i + 1];
+      const ortho = (ax === bx) !== (ay === by); // exactly one axis differs
+      const [sax, say] = gridToScreen(ax, ay), [sbx, sby] = gridToScreen(bx, by);
+      ctx.strokeStyle = ortho ? color : '#ff3b3b';
+      ctx.lineWidth = ortho ? lineW : lineW + 1;
+      ctx.beginPath(); ctx.moveTo(sax, say); ctx.lineTo(sbx, sby); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+
+    // arrowhead
+    const last = points[points.length - 1], prev = points[points.length - 2];
+    const dx = Math.sign(last[0] - prev[0]), dy = Math.sign(last[1] - prev[1]);
+    const [tx, ty] = gridToScreen(last[0], last[1]);
+    const sz = Math.max(5, 8 * viewScale);
+    ctx.fillStyle = color; ctx.globalAlpha = isWip ? 0.7 : 1;
+    ctx.beginPath();
+    ctx.moveTo(tx + dx * sz * 1.7, ty + dy * sz * 1.7);
+    if (dx !== 0) { ctx.lineTo(tx - dx * 2, ty - sz); ctx.lineTo(tx - dx * 2, ty + sz); }
+    else { ctx.lineTo(tx - sz, ty - dy * 2); ctx.lineTo(tx + sz, ty - dy * 2); }
+    ctx.closePath(); ctx.fill(); ctx.globalAlpha = 1;
+  }
+
+  // tail dot
+  const [sx0, sy0] = gridToScreen(points[0][0], points[0][1]);
+  ctx.fillStyle = color; ctx.globalAlpha = isWip ? 0.7 : 1;
+  ctx.beginPath(); ctx.arc(sx0, sy0, Math.max(3, 5 * viewScale), 0, 7); ctx.fill();
+  ctx.globalAlpha = 1;
+
+  // waypoint handles (bigger + ringed when this arrow is selected)
+  for (let i = 0; i < points.length; i++) {
+    const [px, py] = gridToScreen(points[i][0], points[i][1]);
+    if (highlight) {
+      const isSelPt = i === selPoint;
+      const r = isSelPt ? Math.max(6, 8 * viewScale) : Math.max(4, 6 * viewScale);
+      ctx.fillStyle = '#fff';
+      ctx.beginPath(); ctx.arc(px, py, r, 0, 7); ctx.fill();
+      ctx.fillStyle = color;
+      ctx.beginPath(); ctx.arc(px, py, r - Math.max(1.5, 2*viewScale), 0, 7); ctx.fill();
+      if (isSelPt) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(px, py, r + 3, 0, 7); ctx.stroke(); }
+    } else if (i > 0 && i < points.length - 1) {
+      ctx.fillStyle = color; ctx.globalAlpha = 0.55;
+      ctx.beginPath(); ctx.arc(px, py, Math.max(2, 3 * viewScale), 0, 7); ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  // label
+  if (viewScale > 0.4 && !isWip) {
+    ctx.fillStyle = color;
+    ctx.font = `bold ${Math.max(8, 10 * viewScale)}px 'JetBrains Mono', monospace`;
+    ctx.textAlign = 'left';
+    ctx.fillText(label, sx0 + 8 * viewScale, sy0 - 8 * viewScale);
+  }
+  ctx.shadowColor = 'transparent'; ctx.shadowBlur = 0;
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  HIT TESTING
+// ═══════════════════════════════════════════════════════════════
+function hitTest(sx, sy) {
+  const handleR = Math.max(9, 8 * viewScale);
+  // 1) waypoint handles — prefer selected arrow, then any arrow
+  const order = sel >= 0 ? [sel, ...arrows.map((_,i)=>i).filter(i=>i!==sel)] : arrows.map((_,i)=>i);
+  for (const ai of order) {
+    const pts = arrows[ai].points;
+    for (let pi = 0; pi < pts.length; pi++) {
+      const [hx, hy] = gridToScreen(pts[pi][0], pts[pi][1]);
+      if (Math.hypot(sx - hx, sy - hy) <= handleR) return { kind: 'point', ai, pi };
+    }
+  }
+  // 2) arrow body
+  const bodyTol = Math.max(7, 5 * viewScale);
+  for (const ai of order) {
+    const pts = arrows[ai].points;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const [ax, ay] = gridToScreen(pts[i][0], pts[i][1]);
+      const [bx, by] = gridToScreen(pts[i+1][0], pts[i+1][1]);
+      if (distToSeg(sx, sy, ax, ay, bx, by) <= bodyTol) return { kind: 'body', ai, seg: i };
+    }
+  }
+  return null;
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  POINTER EVENTS
+// ═══════════════════════════════════════════════════════════════
+function localXY(e) { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
+
+canvas.addEventListener('mousedown', (e) => {
+  const [mx, my] = localXY(e);
+  // pan: middle mouse, space-drag, or alt-drag
+  if (e.button === 1 || spaceDown || e.altKey) {
+    isPanning = true; panStartX = e.clientX; panStartY = e.clientY; canvas.style.cursor = 'grabbing';
+    e.preventDefault(); return;
+  }
+  if (e.button !== 0) return;
+
+  if (mode === 'draw') {
+    handleDrawClick(mx, my); return;
+  }
+
+  // EDIT mode pointer down
+  const hit = hitTest(mx, my);
+  const [gxF, gyF] = screenToGridF(mx, my);
+  pointer = { active:true, kind:null, ai:-1, pi:-1, downSX:mx, downSY:my, downGX:gxF, downGY:gyF, moved:false, orig:null };
+
+  if (hit && hit.kind === 'point') {
+    selectArrow(hit.ai, hit.pi);
+    pointer.kind = 'point'; pointer.ai = hit.ai; pointer.pi = hit.pi;
+    pointer.orig = arrows[hit.ai].points.map(p => [...p]);
+  } else if (hit && hit.kind === 'body') {
+    selectArrow(hit.ai, -1);
+    pointer.kind = 'body'; pointer.ai = hit.ai;
+    pointer.orig = arrows[hit.ai].points.map(p => [...p]);
+  } else {
+    pointer.kind = 'empty';
+    pointer.startVX = viewX; pointer.startVY = viewY;  // for empty-drag panning
+  }
+});
+
+window.addEventListener('mousemove', (e) => {
+  const [mx, my] = localXY(e);
+
+  if (isPanning) {
+    viewX += e.clientX - panStartX; viewY += e.clientY - panStartY;
+    panStartX = e.clientX; panStartY = e.clientY; render(); return;
+  }
+
+  const [gx, gy] = screenToGrid(mx, my);
+  hoverGrid = [gx, gy];
+  document.getElementById('cursorInfo').textContent = `(${gx}, ${gy})  ·  ${Math.round(viewScale*100)}%`;
+
+  if (mode === 'draw') { if (currentPoints.length) render(); return; }
+
+  // hover cursor feedback
+  if (!pointer.active) {
+    const hit = hitTest(mx, my);
+    canvas.style.cursor = hit ? (hit.kind === 'point' ? 'grab' : 'move') : 'default';
+    return;
+  }
+
+  // movement threshold to begin a drag
+  if (!pointer.moved && Math.hypot(mx - pointer.downSX, my - pointer.downSY) > 4) {
+    pointer.moved = true;
+    if (pointer.kind === 'point' || pointer.kind === 'body') saveUndo();
+  }
+  if (!pointer.moved) return;
+
+  if (pointer.kind === 'point') dragPoint(mx, my);
+  else if (pointer.kind === 'body') dragBody(mx, my);
+  else if (pointer.kind === 'empty') {
+    // drag on empty space pans the board
+    canvas.style.cursor = 'grabbing';
+    viewX = pointer.startVX + (mx - pointer.downSX);
+    viewY = pointer.startVY + (my - pointer.downSY);
+    render();
+  }
+});
+
+window.addEventListener('mouseup', (e) => {
+  if (isPanning) { isPanning = false; canvas.style.cursor = 'default'; return; }
+  if (!pointer.active) return;
+
+  // a click without movement on empty space → deselect
+  if (!pointer.moved && pointer.kind === 'empty') {
+    selectArrow(-1, -1);
+  }
+  if (pointer.moved && (pointer.kind === 'point' || pointer.kind === 'body')) {
+    markDirty(); runSolver(); updateArrowList(); updateInspector();
+  }
+  dragGuide = null;
+  pointer.active = false; pointer.kind = null;
+  canvas.style.cursor = mode === 'draw' ? 'crosshair' : 'default';
+  render();
+});
+
+// right-click on a waypoint deletes it
+canvas.addEventListener('contextmenu', (e) => {
+  e.preventDefault();
+  if (mode !== 'edit') return;
+  const [mx, my] = localXY(e);
+  const hit = hitTest(mx, my);
+  if (hit && hit.kind === 'point') { deleteWaypoint(hit.ai, hit.pi); }
+});
+
+// double-click: draw=finish, edit=insert waypoint on a segment
+canvas.addEventListener('dblclick', (e) => {
+  const [mx, my] = localXY(e);
+  if (mode === 'draw') { if (currentPoints.length >= 2) finishArrow(); return; }
+  const hit = hitTest(mx, my);
+  if (hit && hit.kind === 'body') insertWaypoint(hit.ai, hit.seg, mx, my);
+});
+
+// Figma-style: scroll pans, pinch / Ctrl+wheel zooms (works great on trackpads).
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  if (e.ctrlKey || e.metaKey) {
+    const [mx, my] = localXY(e);
+    const factor = e.deltaY < 0 ? 1.1 : 0.91;
+    zoomAt(mx, my, factor);
+  } else {
+    viewX -= e.deltaX;
+    viewY -= e.deltaY;
+    render();
+  }
+}, { passive: false });
+
+function zoomAt(mx, my, factor) {
+  const old = viewScale;
+  viewScale = Math.max(0.08, Math.min(6, viewScale * factor));
+  viewX = mx - (mx - viewX) * (viewScale / old);
+  viewY = my - (my - viewY) * (viewScale / old);
+  render();
+}
+function zoomBy(f) { zoomAt(canvas.width/2, canvas.height/2, f); }
+
+// ── drag a single waypoint with magnetic ortho snap ──
+function dragPoint(mx, my) {
+  const a = arrows[pointer.ai];
+  const pts = a.points;
+  let [fx, fy] = screenToGridF(mx, my);
+  const prev = pts[pointer.pi - 1], next = pts[pointer.pi + 1];
+  const SNAP = 0.42;
+  let gx = Math.round(fx), gy = Math.round(fy);
+  dragGuide = {};
+  // magnet X to a neighbour column
+  const xs = [prev && prev[0], next && next[0]].filter(v => v != null);
+  for (const c of xs) if (Math.abs(fx - c) < SNAP) { gx = c; dragGuide.x = c; }
+  const ys = [prev && prev[1], next && next[1]].filter(v => v != null);
+  for (const c of ys) if (Math.abs(fy - c) < SNAP) { gy = c; dragGuide.y = c; }
+  gx = clampX(gx); gy = clampY(gy);
+  pts[pointer.pi] = [gx, gy];
+  render(); updateInspector(); updateValidationLive();
+}
+
+// ── drag the whole arrow (translate, clamped to bounds) ──
+function dragBody(mx, my) {
+  const [fx, fy] = screenToGridF(mx, my);
+  let dx = Math.round(fx - pointer.downGX);
+  let dy = Math.round(fy - pointer.downGY);
+  // clamp so all points stay on board
+  let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
+  for (const [x,y] of pointer.orig){ minX=Math.min(minX,x);minY=Math.min(minY,y);maxX=Math.max(maxX,x);maxY=Math.max(maxY,y); }
+  dx = Math.max(-minX, Math.min(gridW-1-maxX, dx));
+  dy = Math.max(-minY, Math.min(gridH-1-maxY, dy));
+  arrows[pointer.ai].points = pointer.orig.map(([x,y]) => [x+dx, y+dy]);
+  render(); updateInspector(); updateValidationLive();
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  DRAW MODE
+// ═══════════════════════════════════════════════════════════════
+function handleDrawClick(mx, my) {
+  const [gx, gy] = screenToGrid(mx, my);
+  if (gx < 0 || gy < 0 || gx >= gridW || gy >= gridH) { toast('Outside grid bounds'); return; }
+  if (currentPoints.length > 0) {
+    const last = currentPoints[currentPoints.length - 1];
+    if (gx === last[0] && gy === last[1]) return;
+    if (gx !== last[0] && gy !== last[1]) { toast('Must be horizontal or vertical'); return; }
+  }
+  currentPoints.push([gx, gy]);
+  setStatus(`Point (${gx},${gy}) — ${currentPoints.length} pts. Enter to finish, Z to undo, Esc to cancel.`);
+  render();
+}
+function finishArrow() {
+  if (currentPoints.length >= 2) {
+    saveUndo();
+    const id = nextArrowId();
+    arrows.push({ id, points: [...currentPoints] });
+    currentPoints = [];
+    selectArrow(arrows.length - 1, -1);
+    markDirty(); updateArrowList(); runSolver(); render();
+    toast(`Arrow ${id} added`);
+  } else if (currentPoints.length > 0) { toast('Need at least 2 points'); }
+}
+function undoPoint() { if (currentPoints.length) { currentPoints.pop(); render(); } }
+function cancelDraw() { if (currentPoints.length) { currentPoints = []; render(); } }
+function nextArrowId() {
+  let n = 1;
+  const used = new Set(arrows.map(a => a.id));
+  while (used.has('a' + String(n).padStart(2,'0'))) n++;
+  return 'a' + String(n).padStart(2,'0');
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  WAYPOINT INSERT / DELETE
+// ═══════════════════════════════════════════════════════════════
+function insertWaypoint(ai, seg, mx, my) {
+  saveUndo();
+  const pts = arrows[ai].points;
+  const [gx, gy] = screenToGrid(mx, my);
+  pts.splice(seg + 1, 0, [clampX(gx), clampY(gy)]);
+  selectArrow(ai, seg + 1);
+  markDirty(); updateArrowList(); updateInspector(); runSolver(); render();
+  toast('Bend added');
+}
+function deleteWaypoint(ai, pi) {
+  const pts = arrows[ai].points;
+  if (pts.length <= 2) { toast('An arrow needs at least 2 points'); return; }
+  saveUndo();
+  pts.splice(pi, 1);
+  selectArrow(ai, -1);
+  markDirty(); updateArrowList(); updateInspector(); runSolver(); render();
+  toast('Bend removed');
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  SELECTION + INSPECTOR
+// ═══════════════════════════════════════════════════════════════
+function selectArrow(idx, pidx) {
+  sel = idx; selPoint = (idx >= 0 ? (pidx ?? -1) : -1);
+  updateArrowList(); updateInspector(); render();
+}
+
+function updateInspector() {
+  const empty = document.getElementById('inspectorEmpty');
+  const content = document.getElementById('inspectorContent');
+  const meta = document.getElementById('inspMeta');
+  if (sel < 0 || !arrows[sel]) { empty.style.display = 'block'; content.style.display = 'none'; meta.textContent = ''; return; }
+  empty.style.display = 'none'; content.style.display = 'block';
+  const a = arrows[sel];
+  const color = colorOf(sel);
+  const dir = getEscapeDir(a);
+  const dirName = dir.dx === 1 ? '→ right' : dir.dx === -1 ? '← left' : dir.dy === 1 ? '↓ down' : dir.dy === -1 ? '↑ up' : '·';
+  meta.innerHTML = `<span style="color:${color};font-weight:700">${a.id}</span> · ${a.points.length} pts · ${dirName}`;
+
+  // point editor rows
+  const pe = document.getElementById('pointEditor');
+  let html = '';
+  a.points.forEach((p, i) => {
+    const cls = i === 0 ? 'tail' : (i === a.points.length - 1 ? 'tip' : '');
+    const tag = i === 0 ? 'tail' : (i === a.points.length - 1 ? 'tip' : 'p' + i);
+    html += `<div class="pt-row ${cls} ${i===selPoint?'':''}" data-i="${i}">
+      <span class="pt-label">${tag}</span>
+      <input type="number" value="${p[0]}" onchange="setPointCoord(${i},0,this.value)" title="x">
+      <input type="number" value="${p[1]}" onchange="setPointCoord(${i},1,this.value)" title="y">
+      <span class="pt-mini">
+        <button onclick="insertAfter(${i})" title="Insert point after">＋</button>
+        <button class="del" onclick="deleteWaypoint(${sel},${i})" title="Delete point" ${a.points.length<=2?'disabled style=opacity:.3':''}>✕</button>
+      </span>
+    </div>`;
+  });
+  pe.innerHTML = html;
+}
+
+function setPointCoord(i, axis, val) {
+  const a = arrows[sel]; if (!a) return;
+  let v = parseInt(val); if (isNaN(v)) return;
+  v = axis === 0 ? clampX(v) : clampY(v);
+  saveUndo();
+  a.points[i][axis] = v;
+  markDirty(); updateArrowList(); updateInspector(); runSolver(); render();
+}
+function insertAfter(i) {
+  const a = arrows[sel]; if (!a) return;
+  saveUndo();
+  const p = a.points[i];
+  const q = a.points[i+1] || p;
+  a.points.splice(i+1, 0, [Math.round((p[0]+q[0])/2), Math.round((p[1]+q[1])/2)]);
+  selPoint = i + 1;
+  markDirty(); updateArrowList(); updateInspector(); runSolver(); render();
+}
+
+function updateArrowList() {
+  document.getElementById('arrowCount').textContent = arrows.length;
+  const wrap = document.getElementById('arrowListWrap');
+  let html = '';
+  arrows.forEach((a, i) => {
+    const pts = a.points.map(p => `${p[0]},${p[1]}`).join('→');
+    const color = colorOf(i);
+    html += `<div class="arrow-item${i===sel?' selected':''}" style="border-color:${color}" onclick="selectArrow(${i},-1)">
+      <span class="ai-pts"><b style="color:${color}">${a.id}</b> ${pts}</span>
+      <span class="del-btn" onclick="event.stopPropagation();opDeleteIdx(${i})">✕</span>
+    </div>`;
+  });
+  wrap.innerHTML = html || '<div style="padding:16px;color:var(--text-muted);font-size:11px;text-align:center">No arrows yet. Switch to Draw to add some.</div>';
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  ARROW OPERATIONS (on selected)
+// ═══════════════════════════════════════════════════════════════
+function bbox(pts){ let m=[Infinity,Infinity],M=[-Infinity,-Infinity]; for(const[x,y]of pts){m[0]=Math.min(m[0],x);m[1]=Math.min(m[1],y);M[0]=Math.max(M[0],x);M[1]=Math.max(M[1],y);} return [m,M]; }
+// 90° clockwise rotation about the bbox top-left, then shift back on-board
+function opRotate() {
+  if (sel < 0) { toast('Select an arrow first'); return; }
+  saveUndo();
+  const pts = arrows[sel].points;
+  const [[mnx,mny],[mxx,mxy]] = bbox(pts);
+  // (x,y) -> (maxY - y + minX, x - minX + minY)
+  arrows[sel].points = pts.map(([x,y]) => [ (mxy - y) + mnx, (x - mnx) + mny ]);
+  fitSelIntoBounds();
+  markDirty(); updateArrowList(); updateInspector(); runSolver(); render();
+  toast('Rotated 90°');
+}
+function fitSelIntoBounds() {
+  const pts = arrows[sel].points;
+  let [[mnx,mny],[mxx,mxy]] = bbox(pts);
+  let sx = 0, sy = 0;
+  if (mnx < 0) sx = -mnx; if (mny < 0) sy = -mny;
+  if (mxx + sx > gridW - 1) sx -= (mxx + sx) - (gridW - 1);
+  if (mxy + sy > gridH - 1) sy -= (mxy + sy) - (gridH - 1);
+  arrows[sel].points = pts.map(([x,y]) => [x + sx, y + sy]);
+}
+function opFlipH() {
+  if (sel < 0) { toast('Select an arrow first'); return; }
+  saveUndo();
+  const pts = arrows[sel].points; const [[mnx],[mxx]] = bbox(pts);
+  arrows[sel].points = pts.map(([x,y]) => [mnx + mxx - x, y]);
+  markDirty(); updateArrowList(); updateInspector(); runSolver(); render(); toast('Flipped horizontally');
+}
+function opFlipV() {
+  if (sel < 0) { toast('Select an arrow first'); return; }
+  saveUndo();
+  const pts = arrows[sel].points; const [[,mny],[,mxy]] = bbox(pts);
+  arrows[sel].points = pts.map(([x,y]) => [x, mny + mxy - y]);
+  markDirty(); updateArrowList(); updateInspector(); runSolver(); render(); toast('Flipped vertically');
+}
+function opReverse() {
+  if (sel < 0) { toast('Select an arrow first'); return; }
+  saveUndo();
+  arrows[sel].points.reverse();
+  markDirty(); updateArrowList(); updateInspector(); runSolver(); render(); toast('Direction reversed');
+}
+function opDuplicate() {
+  if (sel < 0) { toast('Select an arrow first'); return; }
+  saveUndo();
+  const src = arrows[sel];
+  let pts = src.points.map(([x,y]) => [x+1, y+1]);
+  // nudge back into bounds
+  let [[mnx,mny],[mxx,mxy]] = bbox(pts);
+  let sx=0, sy=0;
+  if (mxx > gridW-1) sx = -(mxx-(gridW-1)); if (mxy > gridH-1) sy = -(mxy-(gridH-1));
+  pts = pts.map(([x,y]) => [clampX(x+sx), clampY(y+sy)]);
+  const id = nextArrowId();
+  arrows.push({ id, points: pts });
+  selectArrow(arrows.length - 1, -1);
+  markDirty(); updateArrowList(); updateInspector(); runSolver(); render(); toast(`Duplicated → ${id}`);
+}
+function opDelete() { if (sel >= 0) opDeleteIdx(sel); }
+function opDeleteIdx(idx) {
+  saveUndo();
+  arrows.splice(idx, 1);
+  if (sel === idx) { sel = -1; selPoint = -1; }
+  else if (sel > idx) sel--;
+  markDirty(); updateArrowList(); updateInspector(); runSolver(); render(); toast('Arrow deleted');
+}
+function nudgeSel(dx, dy) {
+  if (sel < 0) return;
+  const now = Date.now();
+  if (now - lastNudge > 700) saveUndo();
+  lastNudge = now;
+  let [[mnx,mny],[mxx,mxy]] = bbox(arrows[sel].points);
+  if (mnx + dx < 0 || mny + dy < 0 || mxx + dx > gridW-1 || mxy + dy > gridH-1) return;
+  arrows[sel].points = arrows[sel].points.map(([x,y]) => [x+dx, y+dy]);
+  markDirty(); updateArrowList(); updateInspector(); runSolver(); render();
+}
+function renumberArrows() {
+  saveUndo();
+  arrows.forEach((a, i) => a.id = 'a' + String(i+1).padStart(2,'0'));
+  markDirty(); updateArrowList(); updateInspector(); render(); toast('Renumbered');
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  UNDO / REDO
+// ═══════════════════════════════════════════════════════════════
+function snapshot() { return JSON.stringify({ gridW, gridH, arrows, levelDifficulty }); }
+function restore(s) {
+  const o = JSON.parse(s);
+  gridW = o.gridW; gridH = o.gridH;
+  document.getElementById('gridW').value = gridW;
+  document.getElementById('gridH').value = gridH;
+  arrows = o.arrows;
+  levelDifficulty = o.levelDifficulty ?? null;
+  if (sel >= arrows.length) { sel = -1; selPoint = -1; }
+  updateDifficultyUI(); updateGridSizeUI();
+}
+function saveUndo() { undoStack.push(snapshot()); redoStack = []; if (undoStack.length > 80) undoStack.shift(); }
+function undo() {
+  if (currentPoints.length) { currentPoints = []; render(); return; }
+  if (!undoStack.length) return;
+  redoStack.push(snapshot());
+  restore(undoStack.pop());
+  markDirty(); updateArrowList(); updateInspector(); runSolver(); render(); toast('Undone');
+}
+function redo() {
+  if (!redoStack.length) return;
+  undoStack.push(snapshot());
+  restore(redoStack.pop());
+  markDirty(); updateArrowList(); updateInspector(); runSolver(); render(); toast('Redone');
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  SOLVER + VALIDATION
+// ═══════════════════════════════════════════════════════════════
+function canArrowEscape(arrow, allArrows, gw, gh) {
+  const otherCells = new Set();
+  for (const a of allArrows) if (a.id !== arrow.id) for (const c of getArrowCells(a)) otherCells.add(c);
+  const { dx, dy } = getEscapeDir(arrow);
+  if (dx === 0 && dy === 0) return false;
+  const tip = arrow.points[arrow.points.length - 1];
+  let sx = tip[0] + dx, sy = tip[1] + dy;
+  while (sx >= 0 && sy >= 0 && sx < gw && sy < gh) {
+    if (otherCells.has(`${sx},${sy}`)) return false;
+    sx += dx; sy += dy;
+  }
+  return true;
+}
+function solve(arr, gw, gh, deadline) {
+  if (arr.length === 0) return [];
+  if (Date.now() > deadline) return null;
+  for (const a of arr) {
+    if (canArrowEscape(a, arr, gw, gh)) {
+      const sub = solve(arr.filter(b => b.id !== a.id), gw, gh, deadline);
+      if (sub !== null) return [a, ...sub];
+    }
+  }
+  return null;
+}
+
+function setChip(id, state, text, ico) {
+  const el = document.getElementById(id);
+  el.className = 'vchip ' + state;
+  el.innerHTML = `<span class="vico">${ico}</span><span>${text}</span>`;
+}
+
+// lightweight validation (no solver) — used during drags
+function updateValidationLive() {
+  let nonOrtho = 0, oob = 0;
+  for (const a of arrows) {
+    for (const [x,y] of a.points) if (x<0||y<0||x>=gridW||y>=gridH) oob++;
+    for (let i=0;i<a.points.length-1;i++){
+      const [ax,ay]=a.points[i],[bx,by]=a.points[i+1];
+      const ortho=(ax===bx)!==(ay===by);
+      if(!ortho) nonOrtho++;
+    }
+  }
+  if (arrows.length === 0) { setChip('vOrtho','idle','Ortho','⬡'); setChip('vBounds','idle','Bounds','⬡'); return; }
+  setChip('vOrtho', nonOrtho?'fail':'ok', nonOrtho?`${nonOrtho} diagonal`:'Ortho ✓', nonOrtho?'❌':'✅');
+  setChip('vBounds', oob?'fail':'ok', oob?`${oob} OOB`:'In bounds ✓', oob?'⚠️':'✅');
+}
+
+function runSolver() {
+  clearTimeout(solverTimeout);
+  updateValidationLive();
+  updateDifficultyUI();
+  solverTimeout = setTimeout(() => {
+    const detail = document.getElementById('solveDetail');
+    if (arrows.length === 0) {
+      setChip('vSolve','idle','Solver','⬡'); setChip('vOverlap','idle','Overlap','⬡');
+      detail.textContent = ''; return;
+    }
+    // overlap check
+    const cellOwner = new Map(); let overlaps = 0;
+    for (const a of arrows) for (const c of getArrowCells(a)) {
+      if (cellOwner.has(c)) overlaps++; else cellOwner.set(c, a.id);
+    }
+    setChip('vOverlap', overlaps?'warn':'ok', overlaps?`${overlaps} shared`:'No overlap ✓', overlaps?'⚠️':'✅');
+
+    // bounds → skip solver if OOB
+    let oob = false;
+    for (const a of arrows) for (const [x,y] of a.points) if (x<0||y<0||x>=gridW||y>=gridH) oob=true;
+    if (oob) { setChip('vSolve','fail','Out of bounds','⚠️'); detail.textContent='Fix out-of-bounds points before solving.'; return; }
+
+    const t0 = performance.now();
+    const copy = arrows.map(a => ({ ...a, points: a.points.map(p => [...p]) }));
+    const solution = solve(copy, gridW, gridH, Date.now() + 2500);
+    const ms = Math.round(performance.now() - t0);
+    if (solution) {
+      setChip('vSolve','ok',`Solvable (${ms}ms)`,'✅');
+      detail.textContent = '▶ ' + solution.map(a => a.id).join(' → ');
+    } else {
+      setChip('vSolve','fail',`Unsolvable (${ms}ms)`,'❌');
+      detail.textContent = 'No escape order exists. Try moving/rotating arrows.';
+    }
+  }, 120);
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  GRID SIZE
+// ═══════════════════════════════════════════════════════════════
+function updateGridSizeUI() {
+  const wi = document.getElementById('gridWInput'), hi = document.getElementById('gridHInput');
+  if (wi) wi.value = gridW;
+  if (hi) hi.value = gridH;
+  document.getElementById('gridW').value = gridW;
+  document.getElementById('gridH').value = gridH;
+  const meta = document.getElementById('gridSizeMeta');
+  if (meta) meta.textContent = `${gridW} × ${gridH}`;
+}
+function applyGridSize(w, h) {
+  w = Math.max(2, Math.min(80, parseInt(w) || gridW));
+  h = Math.max(2, Math.min(80, parseInt(h) || gridH));
+  if (w === gridW && h === gridH) { updateGridSizeUI(); return; }
+  saveUndo();
+  gridW = w; gridH = h;
+  markDirty(); updateGridSizeUI(); fitGridToView(); runSolver(); render();
+  let oob = 0;
+  for (const a of arrows) for (const [x, y] of a.points) if (x >= gridW || y >= gridH) oob++;
+  if (oob) toast(`Grid ${gridW}×${gridH} — ${oob} point(s) now off-board`, 'err');
+  else toast(`Grid ${gridW}×${gridH}`);
+}
+function setGridSize(wVal, hVal) {
+  applyGridSize(wVal != null ? wVal : gridW, hVal != null ? hVal : gridH);
+}
+function resizeGrid(dw, dh) { applyGridSize(gridW + dw, gridH + dh); }
+function fitBoardToArrows() {
+  if (!arrows.length) { toast('No arrows to fit'); return; }
+  let maxX = 0, maxY = 0;
+  for (const a of arrows) for (const [x, y] of a.points) { maxX = Math.max(maxX, x); maxY = Math.max(maxY, y); }
+  applyGridSize(maxX + 1, maxY + 1);
+}
+function arrowsBBox() {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const a of arrows) for (const [x, y] of a.points) {
+    minX = Math.min(minX, x); minY = Math.min(minY, y); maxX = Math.max(maxX, x); maxY = Math.max(maxY, y);
+  }
+  return { minX, minY, maxX, maxY };
+}
+function shiftAll(dx, dy) {
+  if (!arrows.length) return;
+  const b = arrowsBBox();
+  if (b.minX + dx < 0 || b.minY + dy < 0 || b.maxX + dx > gridW - 1 || b.maxY + dy > gridH - 1) return;
+  saveUndo();
+  for (const a of arrows) a.points = a.points.map(([x, y]) => [x + dx, y + dy]);
+  markDirty(); updateArrowList(); updateInspector(); runSolver(); render();
+}
+function centerArrows() {
+  if (!arrows.length) { toast('No arrows'); return; }
+  const b = arrowsBBox();
+  const offX = Math.floor((gridW - 1 - (b.maxX - b.minX)) / 2) - b.minX;
+  const offY = Math.floor((gridH - 1 - (b.maxY - b.minY)) / 2) - b.minY;
+  if (offX === 0 && offY === 0) { toast('Already centered'); return; }
+  saveUndo();
+  for (const a of arrows) a.points = a.points.map(([x, y]) => [x + offX, y + offY]);
+  markDirty(); updateArrowList(); updateInspector(); runSolver(); render(); toast('Centered');
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  DIFFICULTY
+// ═══════════════════════════════════════════════════════════════
+function updateDifficultyUI() {
+  const auto = autoDiff(arrows.length);
+  const eff = effectiveDiff();
+  const chips = document.getElementById('diffChips');
+  const overridden = !!levelDifficulty;
+  chips.innerHTML =
+    `<span class="diff-now" style="color:${eff.color};border-color:${eff.color}66;background:${eff.color}1a">
+       ${eff.label}<span class="diff-sub">${overridden ? 'override' : 'auto'}</span>
+     </span>` +
+    (overridden
+      ? `<span style="font-size:10px;color:var(--text-muted)">auto would be <b style="color:${auto.color}">${auto.label}</b></span>`
+      : `<span style="font-size:10px;color:var(--text-muted)">from ${arrows.length} arrows</span>`);
+
+  document.getElementById('diffMeta').innerHTML =
+    `<span style="color:${eff.color};font-weight:700">${eff.label}</span>`;
+
+  const btns = document.getElementById('diffBtns');
+  let html = `<div class="diff-btn ${!levelDifficulty ? 'on' : ''}" ${!levelDifficulty ? `style="background:${auto.color};border-color:${auto.color}"` : ''} onclick="setDifficulty(null)">Auto</div>`;
+  for (const d of DIFFICULTIES) {
+    const on = levelDifficulty === d.label;
+    html += `<div class="diff-btn ${on ? 'on' : ''}" ${on ? `style="background:${d.color};border-color:${d.color}"` : ''} onclick="setDifficulty('${d.label}')">${d.label}</div>`;
+  }
+  btns.innerHTML = html;
+}
+function setDifficulty(label) {
+  saveUndo();
+  levelDifficulty = label;  // string label, or null for auto
+  markDirty(); updateDifficultyUI(); render();
+  toast(label ? `Difficulty → ${label} (override)` : 'Difficulty → Auto');
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  LEVEL BROWSER + REORDER
+// ═══════════════════════════════════════════════════════════════
+async function refreshBrowser() {
+  try {
+    const r = await fetch('/api/save-level?meta=1');
+    if (r.ok) { levelMeta = await r.json(); renderBrowser(); }
+    else document.getElementById('levelBrowser').innerHTML = '<div class="lv-empty">Could not load levels.</div>';
+  } catch { document.getElementById('levelBrowser').innerHTML = '<div class="lv-empty">Server offline.</div>'; }
+}
+function renderBrowser() {
+  const wrap = document.getElementById('levelBrowser');
+  const curId = parseInt(document.getElementById('levelId').value) || 0;
+  const f = browserFilter.trim().toLowerCase();
+  document.getElementById('browserCount').textContent = levelMeta.length;
+  let html = '';
+  levelMeta.forEach((l, idx) => {
+    if (f && !(`${l.id}`.includes(f) || `${l.gridW}x${l.gridH}`.includes(f) || (l.difficulty || '').toLowerCase().includes(f))) return;
+    const d = l.difficulty ? (diffByLabel(l.difficulty) || autoDiff(l.arrows)) : autoDiff(l.arrows);
+    const cur = l.id === curId ? ' cur' : '';
+    const autoCls = l.difficulty ? '' : ' auto';
+    html += `<div class="lv-row${cur}" draggable="true" data-idx="${idx}"
+        ondragstart="lvDragStart(event,${idx})" ondragover="lvDragOver(event,${idx})"
+        ondragleave="lvDragLeave(event)" ondrop="lvDrop(event,${idx})" ondragend="lvDragEnd(event)"
+        onclick="browserLoad(${l.id})">
+      <span class="lv-handle" title="Drag to reorder">⠿</span>
+      <span class="lv-id">#${l.id}</span>
+      <span class="lv-meta">${l.gridW}×${l.gridH}</span>
+      <span class="lv-meta">${l.arrows}<span class="lv-dim">a</span></span>
+      <span class="lv-diff${autoCls}" style="color:${d.color};border-color:${d.color}66;background:${d.color}14">${d.label}</span>
+      <span class="lv-move">
+        <button onclick="event.stopPropagation();moveLevel(${l.id},-1)" title="Move up">▲</button>
+        <button onclick="event.stopPropagation();moveLevel(${l.id},1)" title="Move down">▼</button>
+      </span>
+    </div>`;
+  });
+  wrap.innerHTML = html || '<div class="lv-empty">No levels match.</div>';
+}
+async function browserLoad(id) {
+  if (dirty && !confirm('Discard unsaved changes and load level ' + id + '?')) return;
+  document.getElementById('levelId').value = id;
+  await loadById(id);
+}
+function lvDragStart(e, idx) { dragFromIdx = idx; e.dataTransfer.effectAllowed = 'move'; }
+function lvDragOver(e, idx) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; e.currentTarget.classList.add('draghover'); }
+function lvDragLeave(e) { e.currentTarget.classList.remove('draghover'); }
+function lvDragEnd() { dragFromIdx = -1; document.querySelectorAll('.lv-row.draghover').forEach(el => el.classList.remove('draghover')); }
+function lvDrop(e, idx) {
+  e.preventDefault(); e.currentTarget.classList.remove('draghover');
+  if (dragFromIdx < 0 || dragFromIdx === idx) return;
+  const order = levelMeta.map(l => l.id);
+  const [moved] = order.splice(dragFromIdx, 1);
+  order.splice(idx, 0, moved);
+  dragFromIdx = -1;
+  applyReorder(order);
+}
+function moveLevel(id, dir) {
+  const idx = levelMeta.findIndex(l => l.id === id);
+  const j = idx + dir;
+  if (idx < 0 || j < 0 || j >= levelMeta.length) return;
+  const order = levelMeta.map(l => l.id);
+  [order[idx], order[j]] = [order[j], order[idx]];
+  applyReorder(order);
+}
+async function applyReorder(orderIds) {
+  if (!reorderWarned) {
+    if (!confirm('Reordering renumbers every level ID to 1..N and rewrites lib/arrowLevels.js.\n\nProgress is keyed by ID, so saved progress will shift. Continue?')) return;
+    reorderWarned = true;
+  }
+  // optimistic local update for instant feedback
+  const byId = new Map(levelMeta.map(l => [l.id, l]));
+  levelMeta = orderIds.map(id => ({ ...byId.get(id) }));
+  levelMeta.forEach((l, i) => { l.id = i + 1; });
+  renderBrowser();
+  try {
+    const r = await fetch('/api/save-level', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ order: orderIds }),
+    });
+    const d = await r.json();
+    if (!r.ok) { toast('Reorder failed: ' + (d.error || r.status), 'err'); }
+    else toast(`↕ Reordered ${d.count} levels`, 'ok');
+  } catch (e) { toast('Reorder error: ' + e.message, 'err'); }
+  levelsCache = null;
+  refreshBrowser();
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  SAVE / LOAD / NAV
+// ═══════════════════════════════════════════════════════════════
+function currentLevelObject() {
+  readGridParams();
+  const level = {
+    id: parseInt(document.getElementById('levelId').value) || 1,
+    gridW, gridH,
+    arrows: arrows.map(a => ({ id: a.id, points: a.points.map(p => [p[0], p[1]]) })),
+  };
+  if (levelDifficulty) level.difficulty = levelDifficulty;
+  return level;
+}
+async function saveLevel() {
+  if (arrows.length === 0) { toast('Nothing to save', 'err'); return; }
+  const level = currentLevelObject();
+  setStatus(`Saving level ${level.id}…`);
+  try {
+    const resp = await fetch('/api/save-level', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ level }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) { toast('Save failed: ' + (data.error || resp.status), 'err'); setStatus('Save failed.'); return; }
+    levelsCache = null; // force refresh on next nav
+    dirty = false; updateDirty();
+    refreshBrowser();
+    toast(`💾 Level ${data.id} ${data.action} (${data.arrows} arrows)`, 'ok');
+    setStatus(`Saved level ${data.id} → lib/arrowLevels.js`);
+  } catch (e) {
+    toast('Save error: ' + e.message, 'err'); setStatus('Save error.');
+  }
+}
+
+async function fetchLevels() {
+  if (levelsCache) return levelsCache;
+  try {
+    const r = await fetch('/api/save-level');
+    if (r.ok) { levelsCache = await r.json(); return levelsCache; }
+  } catch {}
+  try {
+    const r = await fetch('/level-editor-levels.json');
+    if (r.ok) { levelsCache = await r.json(); return levelsCache; }
+  } catch {}
+  return null;
+}
+
+async function loadById(id) {
+  const levels = await fetchLevels();
+  if (!levels) { toast('Could not load level list', 'err'); return false; }
+  const level = levels.find(l => l.id === id);
+  if (!level) { toast(`Level ${id} not found`, 'err'); return false; }
+  loadLevelData(level);
+  return true;
+}
+async function loadCurrentLevel() {
+  if (dirty && !confirm('Discard unsaved changes and load?')) return;
+  const id = parseInt(document.getElementById('levelId').value) || 1;
+  loadById(id);
+}
+async function navLevel(delta) {
+  if (dirty && !confirm('Discard unsaved changes and switch level?')) return;
+  const id = (parseInt(document.getElementById('levelId').value) || 1) + delta;
+  if (id < 1) return;
+  document.getElementById('levelId').value = id;
+  const ok = await loadById(id);
+  if (!ok) document.getElementById('levelId').value = id - delta;
+}
+function newLevel() {
+  if (dirty && !confirm('Discard unsaved changes and start new?')) return;
+  fetchLevels().then(levels => {
+    const maxId = levels ? Math.max(0, ...levels.map(l => l.id)) : 0;
+    document.getElementById('levelId').value = maxId + 1;
+  });
+  arrows = []; currentPoints = []; sel = -1; selPoint = -1; undoStack=[]; redoStack=[];
+  levelDifficulty = null;
+  dirty = false; updateDirty();
+  updateArrowList(); updateInspector(); updateDifficultyUI(); updateGridSizeUI(); runSolver(); fitGridToView(); render();
+  toast('New level — draw or generate arrows');
+}
+function loadLevelData(level) {
+  gridW = level.gridW; gridH = level.gridH;
+  document.getElementById('gridW').value = gridW;
+  document.getElementById('gridH').value = gridH;
+  document.getElementById('levelId').value = level.id || 1;
+  arrows = level.arrows.map(a => ({ id: a.id, points: a.points.map(p => [...p]) }));
+  levelDifficulty = level.difficulty || null;
+  sel = -1; selPoint = -1; currentPoints = []; undoStack = []; redoStack = [];
+  dirty = false; updateDirty();
+  fitGridToView(); updateArrowList(); updateInspector(); updateDifficultyUI(); updateGridSizeUI(); runSolver(); render(); renderBrowser();
+  setStatus(`Loaded level ${level.id} — ${arrows.length} arrows`);
+  toast(`Level ${level.id} loaded — ${arrows.length} arrows`);
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  IMPORT / EXPORT
+// ═══════════════════════════════════════════════════════════════
+function exportLevel() {
+  const level = currentLevelObject();
+  const diffNote = level.difficulty ? `, ${level.difficulty}` : '';
+  const diffPart = level.difficulty ? `difficulty: '${level.difficulty}', ` : '';
+  let js = `  // ── Level ${level.id} — ${level.gridW}x${level.gridH}, ${arrows.length} arrows${diffNote} ──\n`;
+  js += `  { id: ${level.id}, gridW: ${level.gridW}, gridH: ${level.gridH}, ${diffPart}arrows: [\n`;
+  for (const a of arrows) js += `    { id: '${a.id}', points: [${a.points.map(p=>`[${p[0]},${p[1]}]`).join(', ')}] },\n`;
+  js += `  ]},`;
+  document.getElementById('exportArea').value = js;
+  navigator.clipboard.writeText(js).then(() => toast('📋 Copied to clipboard!', 'ok')).catch(() => toast('Export ready (copy manually)'));
+}
+async function importLevel() {
+  const input = document.getElementById('importInput').value.trim();
+  if (!input) return;
+  const id = parseInt(input);
+  if (!isNaN(id) && id > 0 && /^\d+$/.test(input)) { loadById(id); return; }
+  try {
+    let data = input;
+    if (!data.startsWith('{')) data = '{' + data + '}';
+    data = data.replace(/,\s*}/g, '}').replace(/,\s*]/g, ']').replace(/(\w+)\s*:/g, '"$1":').replace(/'/g, '"');
+    const level = JSON.parse(data);
+    loadLevelData(level);
+  } catch { toast('Could not parse input. Use a level ID or valid JSON.', 'err'); }
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  PRESETS + RANDOM
+// ═══════════════════════════════════════════════════════════════
+function applyPreset(w, h) {
+  saveUndo();
+  gridW = w; gridH = h;
+  markDirty(); updateGridSizeUI(); fitGridToView(); runSolver(); render(); toast(`Grid: ${w}×${h}`);
+}
+function mulberry32(seed){ let t=seed|0; return function(){ t=(t+0x6D2B79F5)|0; let r=Math.imul(t^(t>>>15),1|t); r=(r+Math.imul(r^(r>>>7),61|r))^r; return ((r^(r>>>14))>>>0)/4294967296; }; }
+function genOneArrow(index, gw, gh, usedCells, rng) {
+  const dirs = [{dx:1,dy:0},{dx:-1,dy:0},{dx:0,dy:1},{dx:0,dy:-1}];
+  for (let attempt = 0; attempt < 150; attempt++) {
+    const dir = dirs[Math.floor(rng()*4)];
+    const len = 2 + Math.floor(rng()*4);
+    const bends = Math.floor(rng()*3);
+    let sx = Math.floor(rng()*gw), sy = Math.floor(rng()*gh);
+    const points = [[sx, sy]]; let cx=sx, cy=sy, curDx=dir.dx, curDy=dir.dy, valid=true;
+    const cells = new Set([`${cx},${cy}`]);
+    let segs = 1 + bends, total = len;
+    while (segs > 0 && total > 0) {
+      const segLen = segs === 1 ? total : (1 + Math.floor(rng()*Math.min(3,total)));
+      for (let s=0;s<segLen;s++){ cx+=curDx;cy+=curDy; if(cx<0||cy<0||cx>=gw||cy>=gh){valid=false;break;} const c=`${cx},${cy}`; if(usedCells.has(c)||cells.has(c)){valid=false;break;} cells.add(c); }
+      if(!valid)break;
+      points.push([cx,cy]); total-=segLen; segs--;
+      if(segs>0&&total>0){ if(curDx!==0){curDy=rng()<0.5?1:-1;curDx=0;}else{curDx=rng()<0.5?1:-1;curDy=0;} }
+    }
+    if(!valid||points.length<2)continue;
+    return { id:'a'+String(index+1).padStart(2,'0'), points };
+  }
+  return null;
+}
+function generateRandom() {
+  const gw = gridW, gh = gridH, area = gw*gh;
+  const numArrows = Math.max(3, Math.min(18, Math.round(area/9)+1));
+  const seed = (undoStack.length*9973 + arrows.length*131 + gw*7 + gh*13 + 1) | 0;
+  let best = null;
+  for (let attempt = 0; attempt < 120; attempt++) {
+    const rng = mulberry32(seed + attempt*7919 + 1);
+    const arrs = []; const used = new Set();
+    for (let i=0;i<numArrows;i++){ const a=genOneArrow(i,gw,gh,used,rng); if(!a)break; arrs.push(a); for(const c of getArrowCells(a))used.add(c); }
+    if (arrs.length >= Math.max(3, numArrows*0.7)) {
+      const copy = arrs.map(a => ({ ...a, points: a.points.map(p=>[...p]) }));
+      const sol = solve(copy, gw, gh, Date.now()+1500);
+      if (sol && sol.length === arrs.length) { best = arrs; break; }
+    }
+  }
+  if (best) {
+    saveUndo();
+    arrows = best; sel = -1; selPoint = -1; currentPoints = [];
+    markDirty(); updateArrowList(); updateInspector(); runSolver(); render();
+    toast(`🎲 Generated ${arrows.length} arrows`, 'ok');
+  } else toast('Generation failed — try again or change grid size', 'err');
+}
+function clearAll() {
+  if (arrows.length && !confirm('Clear all arrows?')) return;
+  saveUndo();
+  arrows = []; currentPoints = []; sel = -1; selPoint = -1;
+  markDirty(); updateArrowList(); updateInspector(); runSolver(); render(); toast('Cleared');
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  MODE / UI
+// ═══════════════════════════════════════════════════════════════
+function setMode(m) {
+  mode = m;
+  document.getElementById('modeEdit').classList.toggle('on', m === 'edit');
+  document.getElementById('modeDraw').classList.toggle('on', m === 'draw');
+  canvas.style.cursor = m === 'draw' ? 'crosshair' : 'default';
+  if (m === 'edit') currentPoints = [];
+  updateModeHint(); render();
+}
+function updateModeHint() {
+  const h = document.getElementById('modeHint');
+  if (mode === 'edit') {
+    h.innerHTML = `<b>Edit</b> — click to select · drag body to move · drag a dot to reshape · double-click a line to add a bend · right-click a dot to remove · arrow keys nudge · <b>R</b> rotate <b>H/V</b> flip<br><span style="color:var(--text-muted)">Scroll to pan · pinch / Ctrl+wheel to zoom · drag empty space to pan</span>`;
+  } else {
+    h.innerHTML = `<b>Draw</b> — click cells to lay points (must be horizontal/vertical) · <b>Enter</b> finish · <b>Z</b> undo point · <b>Esc</b> cancel<br><span style="color:var(--text-muted)">Scroll to pan · pinch / Ctrl+wheel to zoom</span>`;
+  }
+}
+function markDirty() { dirty = true; updateDirty(); }
+function updateDirty() { document.getElementById('dirtyDot').classList.toggle('show', dirty); }
+function toggleCollapse(id, header) {
+  const el = document.getElementById(id);
+  el.classList.toggle('open');
+  if (header) header.querySelector('.chev').classList.toggle('open', el.classList.contains('open'));
+}
+function toggleLeft() {
+  const lp = document.getElementById('leftPanel');
+  const collapsed = lp.classList.toggle('collapsed');
+  document.getElementById('leftToggle').classList.toggle('on', !collapsed);
+  requestAnimationFrame(() => { fitGridToView(); render(); });
+}
+function toggleHelp() { document.getElementById('helpOverlay').classList.toggle('show'); }
+function toast(msg, kind) {
+  const el = document.getElementById('toast');
+  el.textContent = msg; el.className = 'show' + (kind ? ' ' + kind : '');
+  clearTimeout(el._t); el._t = setTimeout(() => el.className = '', 2400);
+}
+function setStatus(msg) { document.getElementById('statusText').innerHTML = msg; }
+
+// ═══════════════════════════════════════════════════════════════
+//  KEYBOARD
+// ═══════════════════════════════════════════════════════════════
+document.addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+  if (e.code === 'Space') { spaceDown = true; canvas.style.cursor = 'grab'; e.preventDefault(); return; }
+
+  const ctrl = e.ctrlKey || e.metaKey;
+  if (ctrl && e.key.toLowerCase() === 's') { saveLevel(); e.preventDefault(); return; }
+  if (ctrl && e.key.toLowerCase() === 'd') { opDuplicate(); e.preventDefault(); return; }
+  if (ctrl && e.key.toLowerCase() === 'z') { e.shiftKey ? redo() : undo(); e.preventDefault(); return; }
+  if (ctrl && e.key.toLowerCase() === 'y') { redo(); e.preventDefault(); return; }
+  if (ctrl) return;
+
+  // arrow-key nudge
+  if (e.key.startsWith('Arrow')) {
+    if (sel >= 0) {
+      const d = { ArrowUp:[0,-1], ArrowDown:[0,1], ArrowLeft:[-1,0], ArrowRight:[1,0] }[e.key];
+      nudgeSel(d[0], d[1]); e.preventDefault();
+    }
+    return;
+  }
+
+  switch (e.key) {
+    case 'Enter': if (mode === 'draw') finishArrow(); break;
+    case 'Escape': cancelDraw(); document.getElementById('helpOverlay').classList.remove('show'); selectArrow(-1,-1); break;
+    case 'z': case 'Z': if (mode === 'draw') undoPoint(); break;
+    case 'Tab': setMode(mode === 'draw' ? 'edit' : 'draw'); e.preventDefault(); break;
+    case 'Delete': case 'Backspace': if (sel >= 0) { opDelete(); e.preventDefault(); } break;
+    case 'r': case 'R': opRotate(); break;
+    case 'h': case 'H': opFlipH(); break;
+    case 'v': case 'V': opFlipV(); break;
+    case 'f': case 'F': fitGridToView(); render(); break;
+    case 'e': case 'E': exportLevel(); break;
+    case '[': navLevel(-1); break;
+    case ']': navLevel(1); break;
+    case '?': toggleHelp(); break;
+  }
+});
+document.addEventListener('keyup', (e) => {
+  if (e.code === 'Space') { spaceDown = false; canvas.style.cursor = mode === 'draw' ? 'crosshair' : 'default'; }
+});
+
+// grid input changes (header inputs route through the same resize path as the panel)
+document.getElementById('gridW').addEventListener('change', (e) => setGridSize(e.target.value, null));
+document.getElementById('gridH').addEventListener('change', (e) => setGridSize(null, e.target.value));
+document.getElementById('importInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') importLevel(); });
+document.getElementById('levelId').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadCurrentLevel(); });
+window.addEventListener('resize', () => render());
+window.addEventListener('beforeunload', (e) => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
+
+// ═══════════════════════════════════════════════════════════════
+//  INIT
+// ═══════════════════════════════════════════════════════════════
+readGridParams();
+setMode('edit');
+// On narrow windows, start with the level list collapsed so the canvas isn't crushed.
+if (window.innerWidth < 860) {
+  document.getElementById('leftPanel').classList.add('collapsed');
+  document.getElementById('leftToggle').classList.remove('on');
+}
+requestAnimationFrame(() => {
+  fitGridToView(); render(); updateArrowList(); updateInspector(); updateDifficultyUI(); updateGridSizeUI(); updateModeHint();
+  setStatus('Load a level to edit, or switch to Draw to build one. Press <span class="kbd">?</span> for help.');
+  refreshBrowser();
+  // auto-load level 1 if available
+  loadById(1).catch(()=>{});
+});
+</script>
+</body>
+</html>

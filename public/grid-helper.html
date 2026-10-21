@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html>
+<head>
+<style>
+body { margin: 0; background: #f4f1fa; display: flex; justify-content: center; padding: 20px; }
+canvas { border: 1px solid #ccc; cursor: crosshair; }
+#info { position: fixed; top: 10px; left: 10px; background: rgba(0,0,0,0.8); color: #fff; padding: 8px 12px; border-radius: 8px; font: 14px monospace; z-index: 10; }
+#controls { position: fixed; top: 10px; right: 10px; background: rgba(0,0,0,0.8); color: #fff; padding: 8px 12px; border-radius: 8px; font: 12px monospace; z-index: 10; }
+</style>
+</head>
+<body>
+<div id="info">Hover to see coords</div>
+<div id="controls">
+  Grid: <input id="gw" type="number" value="13" min="5" max="20" style="width:40px"> x <input id="gh" type="number" value="14" min="5" max="20" style="width:40px">
+  Cell: <input id="cs" type="number" value="50" min="20" max="80" style="width:40px">
+  <button onclick="draw()">Redraw</button>
+</div>
+<canvas id="grid"></canvas>
+<script>
+const canvas = document.getElementById('grid');
+const ctx = canvas.getContext('2d');
+const info = document.getElementById('info');
+let gridW, gridH, cellSize, margin = 35;
+
+function draw() {
+  gridW = parseInt(document.getElementById('gw').value);
+  gridH = parseInt(document.getElementById('gh').value);
+  cellSize = parseInt(document.getElementById('cs').value);
+  
+  canvas.width = gridW * cellSize + margin * 2;
+  canvas.height = gridH * cellSize + margin * 2;
+  
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  
+  // Draw grid lines (light)
+  ctx.strokeStyle = 'rgba(0,0,0,0.06)';
+  ctx.lineWidth = 1;
+  for (let x = 0; x <= gridW; x++) {
+    ctx.beginPath();
+    ctx.moveTo(margin + x * cellSize, margin);
+    ctx.lineTo(margin + x * cellSize, margin + gridH * cellSize);
+    ctx.stroke();
+  }
+  for (let y = 0; y <= gridH; y++) {
+    ctx.beginPath();
+    ctx.moveTo(margin, margin + y * cellSize);
+    ctx.lineTo(margin + gridW * cellSize, margin + y * cellSize);
+    ctx.stroke();
+  }
+  
+  // Draw dots and labels
+  for (let y = 0; y <= gridH; y++) {
+    for (let x = 0; x <= gridW; x++) {
+      const px = margin + x * cellSize;
+      const py = margin + y * cellSize;
+      
+      // Dot
+      ctx.beginPath();
+      ctx.arc(px, py, 3.5, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(0,0,0,0.25)';
+      ctx.fill();
+      
+      // Label
+      ctx.fillStyle = 'rgba(0,0,150,0.6)';
+      ctx.font = '9px monospace';
+      ctx.fillText(`${x},${y}`, px + 5, py - 5);
+    }
+  }
+  
+  // Row/column highlights
+  ctx.fillStyle = 'rgba(200,0,0,0.7)';
+  ctx.font = 'bold 12px monospace';
+  for (let x = 0; x <= gridW; x++) {
+    ctx.fillText(x.toString(), margin + x * cellSize - 3, margin - 10);
+  }
+  for (let y = 0; y <= gridH; y++) {
+    ctx.fillText(y.toString(), margin - 20, margin + y * cellSize + 4);
+  }
+}
+
+canvas.addEventListener('mousemove', (e) => {
+  const rect = canvas.getBoundingClientRect();
+  const mx = e.clientX - rect.left - margin;
+  const my = e.clientY - rect.top - margin;
+  const gx = Math.round(mx / cellSize);
+  const gy = Math.round(my / cellSize);
+  info.textContent = `Grid: (${gx}, ${gy}) | Pixel: (${Math.round(mx)}, ${Math.round(my)})`;
+});
+
+draw();
+</script>
+</body>
+</html>

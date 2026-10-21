@@ -1,0 +1,36 @@
+{
+  "parameters": {
+    "jigsort_pack_base_url": {
+      "defaultValue": {
+        "value": ""
+      },
+      "description": "OTA pack CDN base",
+      "valueType": "STRING"
+    },
+    "jigsort_pack_version": {
+      "defaultValue": {
+        "value": "1782762036"
+      },
+      "valueType": "STRING"
+    },
+    "privacy_policy_url": {
+      "defaultValue": {
+        "value": "https://www.narcade.com/policy/jigsart-puzzle"
+      },
+      "description": "Hosted privacy policy",
+      "valueType": "STRING"
+    },
+    "ads_interstitial_start_level": {
+      "defaultValue": {
+        "value": "16"
+      },
+      "valueType": "STRING"
+    },
+    "ads_interstitial_min_seconds": {
+      "defaultValue": {
+        "value": "150"
+      },
+      "valueType": "STRING"
+    }
+  }
+}

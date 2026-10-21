@@ -33,9 +33,11 @@ Guarantees on every output: **solvable under the real game rule + zero overlaps*
 node scripts/build-all.mjs --from 1 --to 200      # backs up arrowLevels.js → .bak, validates, restores on regression
 node scripts/build-all.mjs --dry --from 1 --to 200 # preview, no write
 ```
-Levels 1–100 use the known grid dims from `lib/arrowLevels.js`; 101–300 auto-detect the grid (ref-path map covers 1-50/51-100/101-150/151-200/201-250/251-300). It merges (built levels override; untouched ids kept), then re-imports and re-validates the written file.
+Levels 1–100 use the known grid dims from `lib/arrowLevels.js`; 101–400 auto-detect the grid (ref-path map covers 1-50/51-100/101-150/151-200/201-250/251-300/301-350/351-400). It merges (built levels override; untouched ids kept), then re-imports and re-validates the written file.
 
-**After building/changing levels, regenerate the difficulty map:** `node scripts/assign-difficulty.mjs`. Difficulty labels (`lib/levelDifficulty.js`, consumed by `getDifficulty`) come from each level's **intrinsic solving complexity** (`orient-solver.difficulty()` branching/forced-move score) — NOT grid size, arrow count, or level position — ranked and allocated to Easy/Normal/Hard/Very-Hard/Super-Hard by percentile (Easy rare; Super-Hard most common). Rebuilding geometry without rerunning this leaves stale labels.
+**After building/changing levels, regenerate the difficulty map:** `node scripts/assign-difficulty.mjs`. Difficulty labels (`lib/levelDifficulty.js`, consumed by `getDifficulty`) use **per-10-block allocation**: levels are grouped into blocks of 10 (ids 1–10, 11–20, …) and, within each block, ranked by **intrinsic solving complexity** (`orient-solver.difficulty()` branching/forced-move score — NOT grid size, arrow count, or position). Only the hardest ~3 in each block get a hard-tier label — a full block of 10 becomes `Super Hard×1, Very Hard×1, Hard×1, Normal×3, Easy×4` — so every stretch of 10 stays mostly approachable with 2–3 difficulty spikes (overall ≈ 40% Easy / 30% Normal / 30% hard-tier). Tune `BLOCK`/`blockLabels` in the script to shift the spread. Rebuilding geometry without rerunning this leaves stale labels.
+
+**Always push level changes to GitHub** (`zippro/arrowadmin`) after building — the admin dashboard (Vercel) reads `level-editor-levels.json` from that repo. Use `node scripts/push-levels.mjs` (bakes difficulty into the JSON, copies it into the arrowadmin clone, commits + pushes `main`).
 
 **Add a new level N** from a screenshot:
 1. Put the reference at `app/Screenshots/<range>/<N>.png`.

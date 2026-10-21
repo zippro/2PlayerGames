@@ -70,13 +70,18 @@ Do these **in order**. Each one has burned us before — the ⚠ is the exact mi
 1. Create the products (at minimum `<rcPrefix>_remove_ads`) in Play Console + App Store Connect.
 2. **⚠ Remove Ads must grant only on a *completed* transaction** (`storeOwnsRemoveAds`) — never when the sheet merely opens. *(Verify: audit "IAP strict ownership".)* Can't be tested on a sideloaded APK — needs a Play track + license tester.
 
-### 2e · Cloud Functions
-1. `firebase deploy --only functions` to the new project.
-2. **⚠ Update `functions/index.js` `APP_IDS` / `PLATFORM_CONDITIONS` to the NEW app ids**, or every device lands in the RC default/control arm. **Confirm the deploy actually landed** — check `gcloud functions describe <fn> --gen2 --format='value(updateTime)'`; don't trust "I deployed it" (the mixed-pool functions sat stale for weeks that way).
+### 2e · Live-ops backend + admin Publish button — **ONE COMMAND**
+> **Prereq (manual, billing):** the Firebase project must be on the **Blaze** plan (Cloud Functions need it). Do that once in the console, then:
+```
+npm run setup:liveops <game-key>      # e.g. take-me-out
+```
+This automates the entire dance that used to be done by hand for every game (and kept breaking): creates the **Web app** + reads its config, enables the needed **APIs**, turns on **Email/Password auth**, `npm install` + **deploys the functions** (retries past the transient 409 bucket race), grants **`allUsers` run.invoker** on every function — *the callable "✗ INTERNAL" fix, which Firebase-auth still gates in-app* — writes the web config into `arrowadmin/admin/<slug>-firebase.js` + the real Android app id into `<slug>-values.html`'s `APP_IDS`, and **verifies** the publish endpoint is reachable. Idempotent — safe to re-run (use `--skip-deploy` to skip the slow step). After it: commit+push arrowadmin, sign in once as `zippro@gmail.com` (account self-creates; session persists), Publish works.
+> **⚠ The traps this replaces:** admin pointed at a never-created placeholder project (TMO's `takemeout-puzzle`); functions deployed **INTERNAL** → red ✗ next to the auth pill, Publish 403s; RC key unpublished → device reads `''` over the baked default. Registry `firebaseProject` must be the **real** project id.
+> Also update `functions/index.js` `APP_IDS` / `PLATFORM_CONDITIONS` to the new app ids if the functions bake them, or every device lands in the RC default/control arm.
 
 ### 2f · Admin dashboard (arrowadmin)
 - Add the per-game pages + the **Live Game embed** (build the game's `dist` → copy into `arrowadmin/admin/<slug>-game` → push). **⚠ A stale embed = the old game's build** (JigDrop's Live Game showed JigArts until rebuilt).
-- Point the admin's `*-firebase.js` BQ dataset/project at the new game.
+- `*-firebase.js` project/web-config is wired by `setup:liveops` (2e); still set the **BQ dataset** there once the BigQuery export exists.
 
 ### 2g · Store listings
 - Play Console + App Store Connect listings. The package/bundle is **permanent** post-upload.

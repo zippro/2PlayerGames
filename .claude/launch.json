@@ -1,0 +1,670 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "arrowadmin-static",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "python3 -m http.server ${PORT:-8931} --directory /Users/narcadeteknolojiltd.sti./arrowadmin"
+      ],
+      "port": 8931,
+      "autoPort": true
+    },
+    {
+      "name": "arrowadmin-static-2",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "python3 -m http.server ${PORT:-8935} --directory /Users/narcadeteknolojiltd.sti./arrowadmin"
+      ],
+      "port": 8935,
+      "autoPort": true
+    },
+    {
+      "name": "arrowadmin-static-3",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "python3 -m http.server ${PORT:-8941} --directory /Users/narcadeteknolojiltd.sti./arrowadmin"
+      ],
+      "port": 8941,
+      "autoPort": true
+    },
+    {
+      "name": "jigsort-dev",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/narcadeteknolojiltd.sti./jigsort && npm run dev -- --port ${PORT:-5187}"
+      ],
+      "port": 5187,
+      "autoPort": true
+    },
+    {
+      "name": "jigsort-dev-b",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/narcadeteknolojiltd.sti./jigsort && npm run dev -- --port 5189 --strictPort"
+      ],
+      "port": 5189
+    },
+    {
+      "name": "jigsort-dev-c",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/narcadeteknolojiltd.sti./jigsort && npm run dev -- --port 5193 --strictPort"
+      ],
+      "port": 5193
+    },
+    {
+      "name": "jigsort-dev-d",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/narcadeteknolojiltd.sti./jigsort && npm run dev -- --port 5195 --strictPort"
+      ],
+      "port": 5195
+    },
+    {
+      "name": "arrow-dev-hints",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/narcadeteknolojiltd.sti./arrow-sort-out && npm run dev -- --port ${PORT:-5196}"
+      ],
+      "port": 5196,
+      "autoPort": true
+    },
+    {
+      "name": "arrow-dashboard",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/narcadeteknolojiltd.sti./arrowadmin/dashboard && python3 -m http.server 5198"
+      ],
+      "port": 5198
+    },
+    {
+      "name": "arrow-admin",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/narcadeteknolojiltd.sti./arrow-sort-out && npm run admin"
+      ],
+      "port": 5191
+    },
+    {
+      "name": "jigdrop-dev",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/narcadeteknolojiltd.sti./jigdrop && npx vite --port ${PORT:-5201}"
+      ],
+      "port": 5201,
+      "autoPort": true
+    },
+    {
+      "name": "takemeout-dev",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/narcadeteknolojiltd.sti./takemeout && npx vite --port ${PORT:-5205}"
+      ],
+      "port": 5205,
+      "autoPort": true
+    },
+    {
+      "name": "wormmaze-dev",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/narcadeteknolojiltd.sti./wormmaze && npx vite --port ${PORT:-5209}"
+      ],
+      "port": 5209,
+      "autoPort": true
+    },
+    {
+      "name": "2pg-dev-cube",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/narcadeteknolojiltd.sti./2PlayerGames && npx next dev -p ${PORT:-3412}"
+      ],
+      "port": 3412,
+      "autoPort": true
+    },
+    {
+      "name": "jigcube-dev",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/narcadeteknolojiltd.sti./jigcube && npx vite --port ${PORT:-5241}"
+      ],
+      "port": 5241,
+      "autoPort": true
+    },
+    {
+      "name": "arrowcube-admin",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/narcadeteknolojiltd.sti./arrowcube && node scripts/level-dev-server.mjs"
+      ],
+      "port": 5191,
+      "autoPort": true
+    },
+    {
+      "name": "arrowcube-dev",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/narcadeteknolojiltd.sti./arrowcube && npx vite --port ${PORT:-5231}"
+      ],
+      "port": 5231,
+      "autoPort": true
+    },
+    {
+      "name": "storekit",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "python3 -m http.server ${PORT:-8941} --directory /private/tmp/claude-501/-Users-narcadeteknolojiltd-sti--2PlayerGames/d71b25c5-3d11-4d99-ae69-89d3f3f1fcc4/scratchpad/storekit"
+      ],
+      "port": 8941,
+      "autoPort": true
+    },
+    {
+      "name": "arrowadmin",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8123",
+        "--directory",
+        "/Users/narcadeteknolojiltd.sti./arrowadmin"
+      ],
+      "port": 8123
+    },
+    {
+      "name": "foodhunt-demo",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "python3 -m http.server ${PORT:-8961} --directory /private/tmp/claude-501/-Users-narcadeteknolojiltd-sti--2PlayerGames/d026497a-4295-4573-9f3b-ae9fe8fe0d4e/scratchpad"
+      ],
+      "port": 8961,
+      "autoPort": true
+    },
+    {
+      "name": "foodhunt",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "python3 -m http.server ${PORT:-8973} --directory \"$HOME/Desktop/foodhunt\""
+      ],
+      "port": 8973,
+      "autoPort": true
+    },
+    {
+      "name": "jigcube-dev-b",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/narcadeteknolojiltd.sti./jigcube && npx vite --port 5263 --strictPort"
+      ],
+      "port": 5263
+    },
+    {
+      "name": "atelier-studio",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/narcadeteknolojiltd.sti./atelier-spike && node scripts/serve.mjs --port=${PORT:-4321}"
+      ],
+      "port": 4321,
+      "autoPort": true
+    },
+    {
+      "name": "daily-compare",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "python3 -m http.server ${PORT:-8977} --directory /private/tmp/claude-501/-Users-narcadeteknolojiltd-sti--2PlayerGames/4f7fd545-3643-4a3f-ac0e-63edd3e85bde/scratchpad"
+      ],
+      "port": 8977,
+      "autoPort": true
+    },
+    {
+      "name": "atelier-dev",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/narcadeteknolojiltd.sti./atelier && npx vite --port ${PORT:-5273}"
+      ],
+      "port": 5273,
+      "autoPort": true
+    },
+    {
+      "name": "kalite",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "python3 -m http.server ${PORT:-8995} --directory /private/tmp/claude-501/-Users-narcadeteknolojiltd-sti--2PlayerGames/4f7fd545-3643-4a3f-ac0e-63edd3e85bde/scratchpad"
+      ],
+      "port": 8995,
+      "autoPort": true
+    },
+    {
+      "name": "aso-dist",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "5181",
+        "--directory",
+        "/Users/narcadeteknolojiltd.sti./arrow-sort-out/dist"
+      ],
+      "port": 5181
+    },
+    {
+      "name": "policy",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "4321",
+        "--directory",
+        "/Users/narcadeteknolojiltd.sti./storymatch-policy/public"
+      ],
+      "port": 4321
+    },
+    {
+      "name": "2pg-dev-foil",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "npx next dev --webpack -p ${PORT:-3418}"
+      ],
+      "port": 3418,
+      "autoPort": true
+    },
+    {
+      "name": "foil-artifact",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "python3 -m http.server ${PORT:-8987} --directory /private/tmp/claude-501/-Users-narcadeteknolojiltd-sti--2PlayerGames/303eebc8-d48d-4641-8cde-a22031c469b8/scratchpad"
+      ],
+      "port": 8987,
+      "autoPort": true
+    },
+    {
+      "name": "narcade-site",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": [
+        "-y",
+        "serve",
+        "/Users/narcadeteknolojiltd.sti./narcade-site/site",
+        "-l",
+        "4321",
+        "--no-clipboard"
+      ],
+      "port": 4321
+    },
+    {
+      "name": "arrowadmin-atelier-static",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "python3 -m http.server ${PORT:-8951} --directory /Users/narcadeteknolojiltd.sti./arrowadmin-atelier"
+      ],
+      "port": 8951,
+      "autoPort": true
+    },
+    {
+      "name": "atelier-fix-dev",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/narcadeteknolojiltd.sti./atelier-fix && npx vite --port ${PORT:-5281}"
+      ],
+      "port": 5281,
+      "autoPort": true
+    },
+    {
+      "name": "arrowadmin-atl10",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "python3 -m http.server ${PORT:-8957} --directory /Users/narcadeteknolojiltd.sti./arrowadmin-atl10"
+      ],
+      "port": 8957,
+      "autoPort": true
+    },
+    {
+      "name": "sirk-yolu",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "python3 -m http.server ${PORT:-8781} --directory /Users/narcadeteknolojiltd.sti./2PlayerGames/sirk-yolu"
+      ],
+      "port": 8781,
+      "autoPort": true
+    },
+    {
+      "name": "ringrescue-dev",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/narcadeteknolojiltd.sti./ring-rescue && npx vite --port ${PORT:-5193}"
+      ],
+      "port": 5193,
+      "autoPort": true
+    },
+    {
+      "name": "ringrescue-admin",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/narcadeteknolojiltd.sti./ring-rescue && npx vite --config vite.admin.config.js --port ${PORT:-5194}"
+      ],
+      "port": 5194,
+      "autoPort": true
+    },
+    {
+      "name": "rr-console-static",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "5195",
+        "--directory",
+        "/tmp/aa-test"
+      ],
+      "port": 5195
+    },
+    {
+      "name": "ringrescue-dev-test",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/narcadeteknolojiltd.sti./ring-rescue && npx vite --port ${PORT:-5199}"
+      ],
+      "port": 5199
+    },
+    {
+      "name": "ringrescue-paw",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/narcadeteknolojiltd.sti./ring-rescue && npx vite --port ${PORT:-5201} --strictPort"
+      ],
+      "port": 5201,
+      "autoPort": true
+    },
+    {
+      "name": "littlerescue-dev",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/narcadeteknolojiltd.sti./little-rescue && npx vite --port ${PORT:-5205}"
+      ],
+      "port": 5205,
+      "autoPort": true
+    },
+    {
+      "name": "wormmaze-anim",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/narcadeteknolojiltd.sti./wormmaze-anim && npx vite --port ${PORT:-5231}"
+      ],
+      "port": 5231,
+      "autoPort": true
+    },
+    {
+      "name": "wormmaze-r142",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/narcadeteknolojiltd.sti./wormmaze-r142 && npx vite --port ${PORT:-5247}"
+      ],
+      "port": 5247,
+      "autoPort": true
+    },
+    {
+      "name": "kedi-kes",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "python3 -m http.server ${PORT:-8791} --directory /Users/narcadeteknolojiltd.sti./kedi-kes"
+      ],
+      "port": 8791,
+      "autoPort": true
+    },
+    {
+      "name": "fusecity-dist",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "python3 -m http.server ${PORT:-8957} --directory /Users/narcadeteknolojiltd.sti./fusecity/dist"
+      ],
+      "port": 8957,
+      "autoPort": true
+    },
+    {
+      "name": "fusecity-hub",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/narcadeteknolojiltd.sti./fusecity && VITE_FC_HUB=1 npx vite --port 5196 --strictPort"
+      ],
+      "port": 5196
+    },
+    {
+      "name": "fusecity-pa",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "python3 -m http.server 8977 --directory /Users/narcadeteknolojiltd.sti./fusecity/playable-dist"
+      ],
+      "port": 8977
+    },
+    {
+      "name": "fusecity-admin",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "python3 -m http.server 8978 --directory /Users/narcadeteknolojiltd.sti./fusecity/admin"
+      ],
+      "port": 8978
+    },
+    {
+      "name": "fusecity-hubstatic",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "python3 -m http.server 8979 --directory /Users/narcadeteknolojiltd.sti./arrowadmin-fusecity"
+      ],
+      "port": 8979
+    },
+    {
+      "name": "jigsort-perf",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "python3 -m http.server ${PORT:-8999} --directory /private/tmp/claude-501/-Users-narcadeteknolojiltd-sti--2PlayerGames/d71b25c5-3d11-4d99-ae69-89d3f3f1fcc4/scratchpad/dist-perf"
+      ],
+      "port": 8999,
+      "autoPort": true
+    },
+    {
+      "name": "fusecity-proto",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "python3 -m http.server ${PORT:-8763} --directory /Users/narcadeteknolojiltd.sti./fusecity-proto/build"
+      ],
+      "port": 8763,
+      "autoPort": true
+    },
+    {
+      "name": "aso-dist-resume",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "python3 -m http.server ${PORT:-8961} --directory /Users/narcadeteknolojiltd.sti./arrow-sort-out/dist"
+      ],
+      "port": 8961,
+      "autoPort": true
+    },
+    {
+      "name": "tmo-dist-resume",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "python3 -m http.server ${PORT:-8962} --directory /Users/narcadeteknolojiltd.sti./takemeout/dist"
+      ],
+      "port": 8962,
+      "autoPort": true
+    },
+    {
+      "name": "wm-dist-resume",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "python3 -m http.server ${PORT:-8963} --directory /Users/narcadeteknolojiltd.sti./wormmaze/dist"
+      ],
+      "port": 8963,
+      "autoPort": true
+    },
+    {
+      "name": "tekcizgi-proto",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "python3 -m http.server ${PORT:-8771} --directory /Users/narcadeteknolojiltd.sti./tekcizgi-proto/game"
+      ],
+      "port": 8771,
+      "autoPort": true
+    },
+    {
+      "name": "jigdrop-ios-public",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "5288",
+        "-d",
+        "/Users/narcadeteknolojiltd.sti./jigdrop/ios/App/App/public"
+      ],
+      "port": 5288
+    },
+    {
+      "name": "linefill-dev",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/narcadeteknolojiltd.sti./linefill && npx vite --port ${PORT:-5251}"
+      ],
+      "port": 5251,
+      "autoPort": true
+    },
+    {
+      "name": "jigdrop-flow-dev",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": [
+        "vite",
+        "/Users/narcadeteknolojiltd.sti./jigdrop-flow",
+        "--port",
+        "5291",
+        "--strictPort"
+      ],
+      "port": 5291
+    },
+    {
+      "name": "jigdrop-main-dev",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": [
+        "vite",
+        "/Users/narcadeteknolojiltd.sti./jigdrop",
+        "--port",
+        "5292",
+        "--strictPort"
+      ],
+      "port": 5292
+    },
+    {
+      "name": "jewelpop-proto",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "python3 -m http.server ${PORT:-8961} --directory /Users/narcadeteknolojiltd.sti./bubblepop-proto/dist"
+      ],
+      "port": 8961,
+      "autoPort": true
+    },
+    {
+      "name": "putt-proto",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "python3 -m http.server ${PORT:-8783} --directory /Users/narcadeteknolojiltd.sti./minigolf-proto/proto"
+      ],
+      "port": 8783,
+      "autoPort": true
+    },
+    {
+      "name": "poparrows-proto",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "python3 -m http.server ${PORT:-8962} --directory /Users/narcadeteknolojiltd.sti./bubblepop-proto/dist2"
+      ],
+      "port": 8962,
+      "autoPort": true
+    },
+    {
+      "name": "popaway-app",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/narcadeteknolojiltd.sti./popaway && npx vite --port ${PORT:-5196}"
+      ],
+      "port": 5196,
+      "autoPort": true
+    },
+    {
+      "name": "fusecity-tester-scratch",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "python3 -m http.server ${PORT:-8977} --directory /private/tmp/claude-501/-Users-narcadeteknolojiltd-sti--2PlayerGames/65f37407-51bd-4b81-8374-b084d5c15036/scratchpad/t"
+      ],
+      "port": 8977,
+      "autoPort": true
+    },
+    {
+      "name": "catcut-dev",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/narcadeteknolojiltd.sti./catcut && npx vite --port 5263 --strictPort"
+      ],
+      "port": 5263
+    },
+    {
+      "name": "mgj-hub-static",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "python3 -m http.server ${PORT:-8977} --directory /Users/narcadeteknolojiltd.sti./arrowadmin-mgj"
+      ],
+      "port": 8977,
+      "autoPort": true
+    }
+  ]
+}

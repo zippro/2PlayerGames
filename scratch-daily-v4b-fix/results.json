@@ -1,0 +1,22 @@
+[
+ {
+  "date": "2026-09-11",
+  "game": "arrow",
+  "score": 0.1,
+  "esc": 0.2553431423467952,
+  "fill": 0.989247311827957,
+  "hole": 2,
+  "shape": "diamond",
+  "tier": "Medium"
+ },
+ {
+  "date": "2026-11-06",
+  "game": "arrow",
+  "score": 0.3656581874475261,
+  "esc": 0.26265658187447527,
+  "fill": 0.9825268817204301,
+  "hole": 2,
+  "shape": "diamond",
+  "tier": "Medium"
+ }
+]

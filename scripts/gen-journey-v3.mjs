@@ -210,6 +210,7 @@ if (argv.includes('--run') || argv.includes('--merge')) {
     '// "seconds" (scripts/lib/journey-time.mjs, calibrated on real play) and "chest" (every ' + CHEST_EVERY + 'th)',
     '// are attached to each header.',
     "import { lazyLevelFromLine } from './arrowLevels.js';",
+    "import { paceLabels } from './pacing.js';",
     '',
     'export const JOURNEY_CHEST_EVERY = ' + CHEST_EVERY + ';',
     'const SECS = [' + secs.join(',') + '];',
@@ -217,9 +218,13 @@ if (argv.includes('--run') || argv.includes('--merge')) {
   ].join('\n');
   const footer = [
     '];',
+    "// Difficulty badges as pacing (src/lib/pacing.js); worm count = '|' segments, no board decoded.",
+    "// Without it a Journey level fell through getDifficulty to the CAMPAIGN label table by id.",
+    "const DIFFS = paceLabels(LINES.map((s) => s.split('|').length - 1), 21);",
     'export const JOURNEY_LEVELS = LINES.map((s, i) => {',
     '  const l = lazyLevelFromLine(s);',
     '  l.seconds = SECS[i];',
+    '  l.difficulty = DIFFS[i];',
     '  if ((i + 1) % JOURNEY_CHEST_EVERY === 0) l.chest = true;',
     '  return l;',
     '});',

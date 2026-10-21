@@ -32,6 +32,12 @@ const ONLY = (() => { const i = process.argv.indexOf('--game'); return i >= 0 ? 
 // own repo with their own Firebase, ads and CI. There is no local checkout to inspect, so they are
 // skipped rather than audited against file paths that will never exist. Auditing them here would
 // report failures about a layout they were never supposed to have.
+// An unknown --game used to filter the registry to NOTHING and then print "✅ No hard failures" —
+// a launch gate that went green for a game it had never looked at (Little Rescue, 2026-09). Refuse.
+if (ONLY && !REGISTRY.some((g) => g.key === ONLY)) {
+  console.error(`✗ --game ${ONLY}: no such key in games.mjs (known: ${REGISTRY.map((g) => g.key).join(', ')})`);
+  process.exit(2);
+}
 const EXTERNAL = REGISTRY.filter((g) => g.external && (!ONLY || g.key === ONLY));
 const GAMES = REGISTRY.filter((g) => (!ONLY || g.key === ONLY) && !g.external).map((g) => ({
   key: g.key, name: g.name, dir: join(H, g.dir), project: g.firebaseProject,

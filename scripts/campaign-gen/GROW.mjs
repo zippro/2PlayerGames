@@ -69,6 +69,31 @@ export function growBoard(W, H, seed, opts = {}) {
 
   const arrows = [];
 
+  // Same-direction chains are prevented at the SOURCE. A chain is a row or column of adjacent
+  // arrow tips all pointing one way — the rake of stubs along an edge that the fifth rejection's
+  // screenshots boxed in red. Breaking them afterwards by reversing members fails on a third of
+  // big boards, so the exit run now checks what its tip would join before it is chosen.
+  const CHAIN_MAX = opts.chainMax ?? 0;                  // 0 = no guard
+  const tipDir = new Map();                              // cell -> 'dx,dy' of a placed arrow's tip
+  const registerTip = (cells) => {
+    if (!CHAIN_MAX) return;
+    const t = cells[cells.length - 1], p = cells[cells.length - 2];
+    tipDir.set(t, Math.sign((t % W) - (p % W)) + ',' + Math.sign(((t / W) | 0) - ((p / W) | 0)));
+  };
+  // Length of the same-direction chain the tip `c` (pointing `d`) would sit in.
+  const chainAt = (c, d) => {
+    if (!CHAIN_MAX) return 0;
+    const x = c % W, y = (c / W) | 0;
+    let best = 1;
+    for (const [ax, ay] of [[1, 0], [0, 1]]) {
+      let n = 1;
+      for (let k = 1; ; k++) { const nx = x + ax * k, ny = y + ay * k; if (nx >= W || ny >= H || tipDir.get(ny * W + nx) !== d) break; n++; }
+      for (let k = 1; ; k++) { const nx = x - ax * k, ny = y - ay * k; if (nx < 0 || ny < 0 || tipDir.get(ny * W + nx) !== d) break; n++; }
+      if (n > best) best = n;
+    }
+    return best;
+  };
+
   // The ray from a tip must miss every cell already placed. Free cells are fine.
   const rayClear = (x, y, dx, dy, own) => {
     let cx = x + dx, cy = y + dy;
@@ -94,14 +119,21 @@ export function growBoard(W, H, seed, opts = {}) {
   // its head segment, that line IS the escape ray, so solvability is settled by
   // construction rather than by rejecting bodies afterwards. The exit run is always at
   // least two cells, so no arrow can end in the one-cell flick the studio rule bans.
+  // Returns -1 if any ARROW (placed or the body's own) lies on the line out to the border — the
+  // escape ray would be blocked. Otherwise the number of leading cells the head may occupy:
+  // free AND inside the mask. Masked-out cells are transparent to the ray but not walkable;
+  // without that distinction the exit run poked arrows a few cells out of every silhouette,
+  // which is what made the shaped boards' edges ragged.
   const lineClear = (x, y, dx, dy, own) => {
-    let cx = x + dx, cy = y + dy, n = 0;
+    let cx = x + dx, cy = y + dy, n = 0, walk = true;
     while (cx >= 0 && cy >= 0 && cx < W && cy < H) {
       const c = cy * W + cx;
       if (placed[c] || own.has(c)) return -1;
-      n++; cx += dx; cy += dy;
+      if (blocked[c]) walk = false;
+      if (walk) n++;
+      cx += dx; cy += dy;
     }
-    return n;                                     // cells available before the border
+    return n;                                     // walkable cells before the border/mask edge
   };
 
   // `floor` is the depth front: the body may not wander shallower than the cell it was
@@ -109,15 +141,74 @@ export function growBoard(W, H, seed, opts = {}) {
   // keeps the exit lines clear as the fill closes in — without it, arrows placed earlier in
   // the same ring sit across the escape lines of the ones that follow and the board stalls
   // around three quarters full.
+  // Run lengths. The hand-traced levels are 69% ONE-cell runs — staircases and tight folds —
+  // with long straight runs rare (3% are six or more). A geometric draw gives that; the old
+  // uniform draw gave 40% ones and 12% sixes, which is where "long arrows all facing the same
+  // way" came from.
+  const drawRun = (ph) => {
+    // v4 model: a run is either a ONE-cell connector/jog (probability oneP) or an ARM of
+    // 2 + geometric(armP) cells. The v3 geometric draw matched the reserve's run-length
+    // HISTOGRAM but not its ORDER: it strung one-cell runs together into diagonal staircases
+    // (77% of one-cell runs had a one-cell neighbour) with arms averaging 2.6 cells against the
+    // reserve's 3.7 and the accepted 1001-2000 band's 4.4 — the "kıvrımlı yamuk" look.
+    if (ph.oneP != null) {
+      if (rng() < ph.oneP) return 1;
+      let n = 2;
+      while (n < ph.segMax && rng() < (ph.armP ?? 0.55)) n++;
+      return n;
+    }
+    if (ph.runP == null) return ph.segMin + ((rng() * (ph.segMax - ph.segMin + 1)) | 0);
+    let n = 1;
+    while (n < ph.segMax && rng() < ph.runP) n++;
+    return n;
+  };
+  // Arrow length is BIMODAL in the good levels: a third under five cells, and one in eight
+  // over twenty-four, with the middle thin. A single target with ±40% spread put 44% of every
+  // board into the 10-15 band and nothing above 24 — every arrow the same size, which reads
+  // as the same board over and over.
+  const drawTarget = (ph) => {
+    if (!ph.targets) return Math.round(ph.target * (0.6 + 0.8 * rng()));
+    let r = rng() * ph.targets.reduce((s, t) => s + t[0], 0);
+    for (const [w, lo, hi] of ph.targets) { if (r < w) return lo + ((rng() * (hi - lo + 1)) | 0); r -= w; }
+    return ph.targets[0][1];
+  };
+
+  // The COMB definition the verifier uses (MERGE3/BUILD3): teeth are opposed runs of 2+ cells at
+  // segment indices i and i+2 joined by a connector of at most 2 cells; a chain of three such
+  // teeth is a rake. The guard here uses the SAME definition, so bodies never grow into one —
+  // the earlier guard (arms of 3+, last six segments) let 9 of 12 boards fail the gate.
+  const combChain = (segs) => {
+    const tooth = (i) => i + 2 < segs.length && segs[i].dx === -segs[i+2].dx && segs[i].dy === -segs[i+2].dy &&
+                         segs[i].n >= 2 && segs[i+2].n >= 2 && segs[i+1].n <= 2;
+    let best = 0;
+    for (let st = 0; st < segs.length; st++) { if (!tooth(st)) continue; let run = 0, i = st; while (tooth(i)) { run++; i += 2; } if (run > best) best = run; }
+    return best;
+  };
+  const COMB_MAX = opts.combMax ?? 2;                    // chains of 3+ teeth are refused
+  const runSegs = (run) => {
+    const segs = [];
+    if (run.length < 2) return segs;
+    let dx = Math.sign((run[1] % W) - (run[0] % W)), dy = Math.sign(((run[1] / W) | 0) - ((run[0] / W) | 0)), n = 1;
+    for (let i = 2; i < run.length; i++) {
+      const ex = Math.sign((run[i] % W) - (run[i-1] % W)), ey = Math.sign(((run[i] / W) | 0) - ((run[i-1] / W) | 0));
+      if (ex === dx && ey === dy) n++; else { segs.push({ dx, dy, n }); dx = ex; dy = ey; n = 1; }
+    }
+    segs.push({ dx, dy, n });
+    return segs;
+  };
+  const isComb = (run) => combChain(runSegs(run)) > COMB_MAX;
+
   const growBody = (sx, sy, ph, floor = -1) => {
     const minLen = ph.minLen ?? MIN_LEN;
+    const headMin = ph.headMin ?? 2;
     const cells = [sy * W + sx];
     const own = new Set(cells);
     let cx = sx, cy = sy;
     let di = (rng() * 4) | 0;
     let [dx, dy] = DIRS[di];
     let lastLeft = null;
-    const want = Math.max(minLen, Math.min(MAX_LEN, Math.round(ph.target * (0.6 + 0.8 * rng()))));
+    const segLens = [];                               // for the comb guard
+    const want = Math.max(minLen, Math.min(MAX_LEN, drawTarget(ph)));
 
     // Finish the arrow: pick a direction whose line runs clear all the way out, spend at
     // least two cells of it as the head, and stop. Turning into the exit is preferred over
@@ -128,11 +219,31 @@ export function growBoard(W, H, seed, opts = {}) {
         const [ex, ey] = DIRS[k];
         if (ex === -dx && ey === -dy) continue;    // cannot double back on the last cell
         const avail = lineClear(cx, cy, ex, ey, own);
-        if (avail < 2) continue;
+        if (avail < headMin) continue;
         const nd = depth[(cy + ey) * W + (cx + ex)] - depth[cy * W + cx];
         opts2.push({ ex, ey, avail, turn: (ex !== dx || ey !== dy), out: nd < 0 });
       }
       if (!opts2.length) return false;
+      // The head length is decided here, once, so the chain check below looks at the cell the
+      // tip will REALLY land on (an estimate of 2 checked the wrong cell and let rakes through).
+      const headLen = drawRun(ph);
+      for (const o of opts2) {
+        const cap = ph.headMax ?? Math.max(3, ph.segMax);
+        const room = Math.min(o.avail, cap, Math.max(headMin, want - cells.length));
+        o.n = Math.max(headMin, Math.min(room, headLen));
+        o.chain = CHAIN_MAX ? chainAt((cy + o.ey * o.n) * W + (cx + o.ex * o.n), o.ex + ',' + o.ey) : 0;
+      }
+      if (CHAIN_MAX) {
+        const fine = opts2.filter((o) => o.chain < CHAIN_MAX);
+        if (fine.length) opts2.splice(0, opts2.length, ...fine);
+        else return false;                                // every exit would extend a rake — refuse the body
+      }
+      {
+        // the head completes the segment list; an exit that turns the arrow into a comb is out
+        const ok2 = opts2.filter((o) => combChain([...segLens, { dx: o.ex, dy: o.ey, n: o.n }]) <= COMB_MAX);
+        if (ok2.length) opts2.splice(0, opts2.length, ...ok2);
+        else return false;
+      }
       // Heading for the nearest border keeps the arrow inside its own quarter of the board,
       // so the four sectors escape four different ways instead of all streaming one way.
       opts2.sort((a, b) => (b.out - a.out) || (b.turn - a.turn) || (rng() - 0.5));
@@ -144,9 +255,7 @@ export function growBoard(W, H, seed, opts = {}) {
       // The head is a RUN like any other, not "everything left in the budget". Letting it
       // spend the whole remainder is what drew those full-height straight bars down the side
       // of the board — one arrow, forty cells, no shape.
-      const cap = ph.headMax ?? Math.max(3, ph.segMax);
-      const room = Math.min(pick.avail - 1, cap, Math.max(2, want - cells.length));
-      const n = Math.max(2, Math.min(room, pick.avail - 1));
+      const n = pick.n;                                 // decided above, chain-checked
       for (let k = 0; k < n; k++) {
         cx += pick.ex; cy += pick.ey;
         const c = cy * W + cx;
@@ -156,7 +265,7 @@ export function growBoard(W, H, seed, opts = {}) {
     };
 
     for (let seg = 0; seg < ph.segs; seg++) {
-      const run = ph.segMin + ((rng() * (ph.segMax - ph.segMin + 1)) | 0);
+      const run = drawRun(ph);
       let moved = 0;
       while (moved < run && cells.length < want) {
         const nx = cx + dx, ny = cy + dy;
@@ -165,6 +274,18 @@ export function growBoard(W, H, seed, opts = {}) {
         if (placed[c] || blocked[c] || own.has(c)) break;
         if (depth[c] < floor) break;
         cells.push(c); own.add(c); cx = nx; cy = ny; moved++;
+      }
+      if (moved) segLens.push({ dx, dy, n: moved });
+      // Comb guard, same definition as the verifier. If the body has just completed a rake,
+      // undo that last run and end the arrow with an exit instead (or give it up).
+      if (moved && combChain(segLens) > COMB_MAX) {
+        for (let k = 0; k < moved; k++) { own.delete(cells.pop()); }
+        segLens.pop();
+        const back = cells[cells.length - 1]; cx = back % W; cy = (back / W) | 0;
+        const pv = cells[cells.length - 2];
+        if (pv != null) { dx = Math.sign(cx - (pv % W)); dy = Math.sign(cy - ((pv / W) | 0)); }
+        if (cells.length >= minLen && tryExit()) break;
+        return null;
       }
       if (cells.length >= want - 2 && cells.length >= minLen - 2 && tryExit()) break;
       if (moved === 0) {
@@ -190,7 +311,9 @@ export function growBoard(W, H, seed, opts = {}) {
       // "each arrow just coils around itself" the band was rejected for. Alternating sides
       // draws an S, so the arrow keeps travelling and threads BETWEEN other arrows instead.
       let left;
-      if (lastLeft === null || rng() >= MEANDER) left = rng() < 0.5;
+      if (lastLeft === null) left = rng() < 0.5;
+      else if (ph.sameSide != null) left = rng() < ph.sameSide ? lastLeft : !lastLeft;
+      else if (rng() >= MEANDER) left = rng() < 0.5;
       else left = !lastLeft;
       lastLeft = left;
       const ndx = left ? dy : -dy, ndy = left ? -dx : dx;
@@ -202,12 +325,15 @@ export function growBoard(W, H, seed, opts = {}) {
     // segments without one, take a last shot from wherever it stopped.
     const tip = cells[cells.length - 1], prev = cells[cells.length - 2];
     const ex = Math.sign((tip % W) - (prev % W)), ey = Math.sign(((tip / W) | 0) - ((prev / W) | 0));
-    if (lineClear(tip % W, (tip / W) | 0, ex, ey, own) < 0) {
+    // Accepted as it stands only if the line is clear AND the tip does not extend a rake;
+    // otherwise pick a proper exit (which applies both checks) or give the body up.
+    if (lineClear(tip % W, (tip / W) | 0, ex, ey, own) < 0 || (CHAIN_MAX && chainAt(tip, ex + ',' + ey) >= CHAIN_MAX)) {
       cx = tip % W; cy = (tip / W) | 0; dx = ex; dy = ey;
       if (!tryExit()) return null;
     }
-    // Head must be at least two cells — no one-cell flick at the tip.
-    {
+    // Head run must be at least headMin cells. (Two was the studio rule; the hand-traced
+    // levels have a ONE-cell head on 55% of their bent arrows, so v3 passes headMin 1.)
+    if (headMin >= 2) {
       const n = cells.length;
       const ax = Math.sign((cells[n-1] % W) - (cells[n-2] % W)), ay = Math.sign(((cells[n-1] / W) | 0) - ((cells[n-2] / W) | 0));
       const bx = n >= 3 ? Math.sign((cells[n-2] % W) - (cells[n-3] % W)) : ax;
@@ -234,8 +360,13 @@ export function growBoard(W, H, seed, opts = {}) {
   // stalls around 85% fill and leaves a scatter of small gaps — and a scattered gap is
   // exactly the "meaningless empty place" the band was rejected for. Absorbing reopens
   // pockets for the next growth pass and vice versa, so cycling closes them.
+  const playableN = N - blocked.reduce((a, b) => a + b, 0);
+  const fillNow = () => { let f = 0; for (let c = 0; c < N; c++) if (placed[c]) f++; return f / playableN; };
+  const FILL_STOP = opts.fillStop ?? 1.01;
+
   const growPhases = (PH) => {
   for (const ph of PH) {
+    if (fillNow() >= FILL_STOP) break;
     // Work the free cells deepest-first: filling from the middle outward leaves the free
     // space as a ring that still touches the border, so later arrows can still reach an edge.
     const free = [];
@@ -249,8 +380,15 @@ export function growBoard(W, H, seed, opts = {}) {
     const key = new Float64Array(N);
     for (const c of free) key[c] = Math.floor(depth[c] / bw) + (jit ? (rng() - 0.5) * jit : 0);
     free.sort((a, b) => (key[b] - key[a]) || (rng() - 0.5));
+    // Each phase may carry its own ceiling, so long arrows take roughly half the board and
+    // leave room for the medium and short ones that follow. Without it the long phase ran to
+    // 90%+ on its own and the board had almost no short hooks — 17% under five cells against
+    // the hand-traced 36%.
+    const phaseStop = Math.min(FILL_STOP, ph.fillTo ?? 1.01);
+    let placedCount = 0; for (let c = 0; c < N; c++) if (placed[c]) placedCount++;
     for (const start of free) {
       if (placed[start]) continue;
+      if (placedCount / playableN >= phaseStop) break;   // full enough — leave the rest open
       const tx = start % W, ty = (start / W) | 0;
       let body = null;
       // The front is worked in BANDS rather than one ring at a time. A one-cell ring gives the
@@ -259,11 +397,12 @@ export function growBoard(W, H, seed, opts = {}) {
       // while still keeping everything shallower than the band untouched, so the escape
       // lines stay open and the fill holds.
       const band = ph.band ?? 1;
-      const floor = Math.floor(depth[start] / band) * band - (ph.dive ?? 0);
+      const floor = ph.free ? -1 : Math.floor(depth[start] / band) * band - (ph.dive ?? 0);
       for (let attempt = 0; attempt < (ph.tries ?? 4) && !body; attempt++) body = growBody(tx, ty, ph, floor);
       if (!body) continue;
       for (const c of body) placed[c] = 1;
-      arrows.push(body);
+      placedCount += body.length;
+      arrows.push(body); registerTip(body);
     }
   }
   };
@@ -341,7 +480,9 @@ export function growBoard(W, H, seed, opts = {}) {
           const tail = run[0];
           if (Math.abs((tail % W) - (c % W)) + Math.abs(((tail / W) | 0) - ((c / W) | 0)) !== 1) continue;
           run.unshift(c);
-          if (headBad(run) || (opts.guardNarrow !== false && narrowTurn(run))) { run.shift(); continue; }
+          if ((opts.headMin ?? 2) >= 2 && headBad(run)) { run.shift(); continue; }
+          if (opts.guardNarrow !== false && narrowTurn(run)) { run.shift(); continue; }
+          if (isComb(run)) { run.shift(); continue; }        // the tail must not fold the arrow into a rake
           placed[c] = 1;
           free.splice(fi, 1); fi--;
           grew = true;
@@ -352,6 +493,10 @@ export function growBoard(W, H, seed, opts = {}) {
     return free.filter((c) => !placed[c]).length;
   }
   };
+
+  // The good levels are NOT full: 85% in the best hand-traced ones, 89-91% in the campaign
+  // this continues. Filling to the last cell was one of the things that made every board the
+  // same. `fillStop` ends the closing passes once the playable area is that full.
 
   // Cycle: mop the leftovers into tails, then grow short arrows into whatever reopened.
   // The last phase asks only for the minimum keepable length, which is what finally reaches
@@ -364,8 +509,8 @@ export function growBoard(W, H, seed, opts = {}) {
     { target: 4, segMin: 2, segMax: 3, segs: 4, tries: 8, minLen: 3 },
     { target: 2, segMin: 2, segMax: 2, segs: 2, tries: 8, minLen: 2 },
   ];
-  let left = absorb();
-  for (let cycle = 0; cycle < (opts.cycles ?? 6); cycle++) {
+  let left = fillNow() < FILL_STOP ? absorb() : 0;
+  for (let cycle = 0; cycle < (opts.cycles ?? 6) && fillNow() < FILL_STOP; cycle++) {
     growPhases(MOP);
     const now = absorb();
     if (now >= left) break;                          // nothing moved — stop
@@ -431,6 +576,7 @@ export function growBoard(W, H, seed, opts = {}) {
     // walk can, and it keeps the fillers from all being dull straight dominoes.
     const walkFiller = (c0, tries) => {
       let best = null;
+      const fillerMin = opts.fillerMin ?? 2;
       for (let t = 0; t < tries; t++) {
         const path = [c0]; const own = new Set(path);
         let cx = c0 % W, cy = (c0 / W) | 0;
@@ -456,21 +602,25 @@ export function growBoard(W, H, seed, opts = {}) {
           const n = path.length;
           const ex = Math.sign((path[n-1] % W) - (path[n-2] % W));
           const ey = Math.sign(((path[n-1] / W) | 0) - ((path[n-2] / W) | 0));
-          if (n >= 3) {                                    // head run must be at least two
+          if (n >= 3 && (opts.headMin ?? 2) >= 2) {        // head run must be at least two
             const px = Math.sign((path[n-2] % W) - (path[n-3] % W));
             const py = Math.sign(((path[n-2] / W) | 0) - ((path[n-3] / W) | 0));
             if (px !== ex || py !== ey) continue;
           }
-          if (narrowShape(path)) continue;
+          if (opts.guardNarrow !== false && narrowShape(path)) continue;
+          if (isComb(path)) continue;
           let kLo = 0;
           for (const c of path) kLo = Math.max(kLo, lane[c] + 1);
-          let kHi = 1e9;
+          let kHi = 1e9, selfHit = false;
           for (let px = cx + ex, py = cy + ey; px >= 0 && py >= 0 && px < W && py < H; px += ex, py += ey) {
             const cc = py * W + px;
+            if (own.has(cc)) { selfHit = true; break; }  // an arrow cannot fly through itself
             if (!placed[cc] || blocked[cc]) continue;
             kHi = Math.min(kHi, owner[cc]);
           }
-          if (kLo > kHi) continue;
+          if (selfHit || kLo > kHi) continue;
+          if (path.length < fillerMin) continue;          // no two-cell dominoes when fillerMin is 3
+          if (CHAIN_MAX && chainAt(path[n-1], ex + ',' + ey) >= CHAIN_MAX) continue;
           if (!best || path.length > best.cells.length)
             best = { k: Math.min(kLo, arrows.length), cells: path.slice() };
         }
@@ -479,10 +629,11 @@ export function growBoard(W, H, seed, opts = {}) {
     };
 
     let progress = true, guard = 0;
-    while (progress && guard++ < 30) {
+    while (progress && guard++ < 30 && fillNow() < FILL_STOP) {
       progress = false;
       for (let c0 = 0; c0 < N; c0++) {
         if (placed[c0] || blocked[c0]) continue;
+        if ((c0 & 31) === 0 && fillNow() >= FILL_STOP) { progress = false; break; }
         // Feeding the cell to an existing tail is always better than adding another arrow:
         // it lengthens what is there instead of littering the board with dominoes.
         let ate = false;
@@ -492,7 +643,7 @@ export function growBoard(W, H, seed, opts = {}) {
           const tail = run[0];
           if (Math.abs((tail % W) - (c0 % W)) + Math.abs(((tail / W) | 0) - ((c0 / W) | 0)) !== 1) continue;
           run.unshift(c0);
-          if (narrowShape(run) || headOf(run)) { run.shift(); continue; }
+          if ((opts.guardNarrow !== false && narrowShape(run)) || ((opts.headMin ?? 2) >= 2 && headOf(run)) || isComb(run)) { run.shift(); continue; }
           placed[c0] = 1; recompute(); progress = true; ate = true; break;
         }
         if (ate) continue;
@@ -506,7 +657,9 @@ export function growBoard(W, H, seed, opts = {}) {
           const tip = run[run.length - 1], prev = run[run.length - 2];
           const dx = Math.sign((tip % W) - (prev % W)), dy = Math.sign(((tip / W) | 0) - ((prev / W) | 0));
           if ((tip % W) + dx !== (c0 % W) || ((tip / W) | 0) + dy !== ((c0 / W) | 0)) continue;
-          run.push(c0); placed[c0] = 1; recompute(); progress = true; ate = true;
+          if (CHAIN_MAX && chainAt(c0, dx + ',' + dy) >= CHAIN_MAX) continue;
+          run.push(c0); if (isComb(run)) { run.pop(); continue; }
+          placed[c0] = 1; if (CHAIN_MAX) { tipDir.delete(tip); registerTip(run); } recompute(); progress = true; ate = true;
         }
         if (ate) continue;
         // Rebuilding a NEIGHBOURING arrow so that it swallows the gap is tried BEFORE laying a
@@ -521,6 +674,7 @@ export function growBoard(W, H, seed, opts = {}) {
         if (best) {
           arrows.splice(best.k, 0, best.cells);
           for (const c of best.cells) placed[c] = 1;
+          registerTip(best.cells);
           recompute();
           progress = true;
         }
@@ -542,6 +696,7 @@ export function growBoard(W, H, seed, opts = {}) {
         if (victim.length + 1 > (opts.repairMax ?? 22)) continue;
         arrows.splice(j, 1);
         for (const c of victim) placed[c] = 0;
+        if (CHAIN_MAX) tipDir.delete(victim[victim.length - 1]);
         recompute();
 
         const region = [...victim, c0];
@@ -550,11 +705,13 @@ export function growBoard(W, H, seed, opts = {}) {
         if (found) {
           arrows.splice(found.k, 0, found.cells);
           for (const c of found.cells) placed[c] = 1;
+          if (CHAIN_MAX) { for (const c of victim) tipDir.delete(c); registerTip(found.cells); }
           recompute();
           return true;
         }
         arrows.splice(j, 0, victim);                    // put it back untouched
         for (const c of victim) placed[c] = 1;
+        registerTip(victim);
         recompute();
       }
       return false;
@@ -574,7 +731,7 @@ export function growBoard(W, H, seed, opts = {}) {
         if (n < 2) return false;
         const ex = Math.sign((path[n-1] % W) - (path[n-2] % W));
         const ey = Math.sign(((path[n-1] / W) | 0) - ((path[n-2] / W) | 0));
-        if (n >= 3) {
+        if (n >= 3 && (opts.headMin ?? 2) >= 2) {
           const px = Math.sign((path[n-2] % W) - (path[n-3] % W));
           const py = Math.sign(((path[n-2] / W) | 0) - ((path[n-3] / W) | 0));
           if (px !== ex || py !== ey) return false;      // one-cell head
@@ -585,6 +742,7 @@ export function growBoard(W, H, seed, opts = {}) {
         const n = path.length;
         const ex = Math.sign((path[n-1] % W) - (path[n-2] % W));
         const ey = Math.sign(((path[n-1] / W) | 0) - ((path[n-2] / W) | 0));
+        if (CHAIN_MAX && chainAt(path[n-1], ex + ',' + ey) >= CHAIN_MAX) return null;   // would extend a rake
         let kLo = 0;
         for (const c of path) kLo = Math.max(kLo, lane[c] + 1);
         let kHi = 1e9;
@@ -601,7 +759,7 @@ export function growBoard(W, H, seed, opts = {}) {
       const dfs = (c) => {
         if (out || budget-- < 0) return;
         path.push(c); seen.add(c);
-        if (path.length === need && legalTail() && !narrowShape(path)) {
+        if (path.length === need && legalTail() && (opts.guardNarrow === false || !narrowShape(path)) && !isComb(path)) {
           const k = slotOf();
           if (k !== null) { out = { k, cells: path.slice() }; path.pop(); seen.delete(c); return; }
         }

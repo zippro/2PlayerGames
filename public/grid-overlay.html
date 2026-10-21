@@ -1,0 +1,1114 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>Arrow Level Editor — Grid Overlay</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { background: #1a1a2e; font-family: 'Segoe UI', system-ui, sans-serif; color: #eee; overflow: hidden; }
+
+/* ── Toolbar ── */
+#toolbar {
+  position: fixed; top: 0; left: 0; right: 0; z-index: 200;
+  background: linear-gradient(135deg, #16213e 0%, #0f3460 100%);
+  display: flex; align-items: center; gap: 4px; padding: 6px 12px;
+  border-bottom: 1px solid rgba(255,255,255,0.1);
+  box-shadow: 0 2px 16px rgba(0,0,0,0.4);
+  flex-wrap: wrap;
+}
+.tb-group {
+  display: flex; align-items: center; gap: 4px;
+  padding: 0 8px; border-right: 1px solid rgba(255,255,255,0.1);
+}
+.tb-group:last-child { border-right: none; }
+.tb-group label { font-size: 11px; color: #8899aa; white-space: nowrap; }
+.tb-group input[type=number] {
+  width: 52px; background: #0d1b2a; color: #4fc3f7; border: 1px solid #234;
+  border-radius: 4px; padding: 3px 4px; font-size: 12px; font-family: 'Courier New', monospace;
+}
+.tb-group input[type=number]:focus { border-color: #4fc3f7; outline: none; }
+.tb-group input[type=range] { width: 70px; accent-color: #4fc3f7; }
+
+button, .btn {
+  padding: 5px 12px; border: none; border-radius: 5px; font-size: 11px;
+  cursor: pointer; font-weight: 600; transition: all 0.15s;
+}
+.btn-primary { background: #1976d2; color: #fff; }
+.btn-primary:hover { background: #2196f3; }
+.btn-success { background: #2e7d32; color: #fff; }
+.btn-success:hover { background: #43a047; }
+.btn-warning { background: #e65100; color: #fff; }
+.btn-warning:hover { background: #f57c00; }
+.btn-danger { background: #c62828; color: #fff; }
+.btn-danger:hover { background: #e53935; }
+.btn-info { background: #00838f; color: #fff; }
+.btn-info:hover { background: #00acc1; }
+.btn-active { background: #43a047 !important; box-shadow: 0 0 8px rgba(76,175,80,0.5); }
+button:disabled { opacity: 0.4; cursor: not-allowed; }
+
+/* ── Panels ── */
+#arrowPanel {
+  position: fixed; right: 0; top: 44px; width: 280px; bottom: 0;
+  z-index: 150; background: rgba(13,27,42,0.95);
+  border-left: 1px solid rgba(255,255,255,0.08);
+  display: flex; flex-direction: column;
+}
+#arrowPanel .panel-header {
+  padding: 8px 12px; background: rgba(255,255,255,0.05);
+  border-bottom: 1px solid rgba(255,255,255,0.08);
+  font-size: 12px; font-weight: 700; display: flex; justify-content: space-between;
+}
+#arrowPanel .panel-body { flex: 1; overflow-y: auto; padding: 4px; }
+.arrow-item {
+  padding: 4px 8px; margin: 2px 0; border-radius: 4px; font-size: 10px;
+  font-family: 'Courier New', monospace; border-left: 3px solid;
+  cursor: pointer; transition: background 0.1s;
+  display: flex; justify-content: space-between; align-items: center;
+}
+.arrow-item:hover { background: rgba(255,255,255,0.08); }
+.arrow-item .del { color: #ef5350; cursor: pointer; font-weight: bold; padding: 0 4px; }
+.arrow-item .del:hover { color: #ff1744; }
+.arrow-item.selected { background: rgba(255,255,255,0.15); }
+
+/* ── Export Panel ── */
+#exportPanel {
+  position: fixed; left: 0; bottom: 0; right: 280px; z-index: 150;
+  background: rgba(13,27,42,0.95); border-top: 1px solid rgba(255,255,255,0.08);
+  max-height: 0; overflow: hidden; transition: max-height 0.3s;
+}
+#exportPanel.open { max-height: 250px; }
+#exportPanel textarea {
+  width: 100%; height: 200px; background: #0d1b2a; color: #4fc3f7;
+  border: none; padding: 8px 12px; font: 12px 'Courier New', monospace;
+  resize: none;
+}
+
+/* ── Status Bar ── */
+#statusBar {
+  position: fixed; bottom: 0; left: 0; right: 280px; z-index: 160;
+  background: #0d1b2a; padding: 4px 12px; font-size: 11px;
+  display: flex; justify-content: space-between; align-items: center;
+  border-top: 1px solid rgba(255,255,255,0.05);
+}
+#statusBar .status-left { color: #4fc3f7; }
+#statusBar .status-right { color: #888; }
+.badge { display: inline-block; padding: 1px 6px; border-radius: 3px; font-size: 10px; font-weight: 600; }
+.badge-ok { background: #2e7d32; color: #fff; }
+.badge-err { background: #c62828; color: #fff; }
+.badge-info { background: #1565c0; color: #fff; }
+
+/* ── Canvas ── */
+canvas { position: absolute; top: 44px; left: 0; cursor: crosshair; }
+
+/* ── Drop Zone ── */
+#dropZone {
+  position: fixed; top: 44px; left: 0; right: 280px; bottom: 22px;
+  z-index: 300; background: rgba(25,118,210,0.15);
+  border: 3px dashed #1976d2; display: none;
+  justify-content: center; align-items: center;
+  font-size: 24px; color: #4fc3f7; font-weight: 700;
+}
+#dropZone.visible { display: flex; }
+
+/* ── Tooltip / Toast ── */
+#toast {
+  position: fixed; top: 52px; left: 50%; transform: translateX(-50%);
+  z-index: 500; background: #1976d2; color: #fff; padding: 8px 20px;
+  border-radius: 6px; font-size: 13px; font-weight: 600;
+  box-shadow: 0 4px 20px rgba(0,0,0,0.5);
+  opacity: 0; transition: opacity 0.3s; pointer-events: none;
+}
+#toast.show { opacity: 1; }
+
+/* ── Progress ── */
+#progressBar {
+  position: fixed; top: 44px; left: 0; right: 280px; height: 3px;
+  z-index: 400; background: transparent;
+}
+#progressBar .bar { height: 100%; background: #4fc3f7; width: 0; transition: width 0.1s; }
+
+/* Keyboard hint */
+.kb-hint { font-size: 9px; color: #556; margin-left: 2px; }
+</style>
+</head>
+<body>
+
+<!-- Toolbar -->
+<div id="toolbar">
+  <div class="tb-group">
+    <label>Image:</label>
+    <button class="btn-primary" onclick="pickImage()">📂 Load</button>
+    <button class="btn-info" onclick="pasteImage()">📋 Paste</button>
+  </div>
+  <div class="tb-group">
+    <label>OffX</label><input type="number" id="offX" value="50" step="1">
+    <label>OffY</label><input type="number" id="offY" value="50" step="1">
+    <label>Cell</label><input type="number" id="cellSize" value="30" step="0.5">
+    <label>W</label><input type="number" id="gridW" value="14" step="1" min="1">
+    <label>H</label><input type="number" id="gridH" value="14" step="1" min="1">
+  </div>
+  <div class="tb-group">
+    <label>Grid</label><input type="range" id="gridOpacity" min="0" max="100" value="60" title="Grid opacity">
+    <label>Img</label><input type="range" id="imgOpacity" min="0" max="100" value="50" title="Image opacity">
+  </div>
+  <div class="tb-group">
+    <button class="btn-success" onclick="autoDetectGrid()" title="Scan image for grid lines and auto-calibrate">🔍 Auto Grid</button>
+    <button class="btn-warning" onclick="autoTraceArrows()" title="Detect all edges and trace arrows automatically">⚡ Auto Trace</button>
+    <button class="btn-info" onclick="checkSolvable()" title="Verify puzzle is solvable">✓ Solve</button>
+  </div>
+  <div class="tb-group">
+    <button id="btnDraw" class="btn-active" onclick="toggleDraw()">✏️ Draw</button>
+    <button class="btn-primary" onclick="finishArrow()">⏎ Finish<span class="kb-hint">Enter</span></button>
+    <button class="btn-danger" onclick="undoPoint()">↩ Undo<span class="kb-hint">Z</span></button>
+  </div>
+  <div class="tb-group">
+    <button class="btn-info" onclick="toggleExport()">📤 Export</button>
+    <button class="btn-danger" onclick="clearAll()">🗑 Clear</button>
+  </div>
+</div>
+
+<!-- Arrow List Panel -->
+<div id="arrowPanel">
+  <div class="panel-header">
+    <span>Arrows <span id="arrowCount">0</span></span>
+    <span id="arrowStats"></span>
+  </div>
+  <div class="panel-body" id="arrowList"></div>
+</div>
+
+<!-- Export Panel -->
+<div id="exportPanel">
+  <textarea id="exportArea" readonly placeholder="Click Export to generate code..."></textarea>
+</div>
+
+<!-- Status Bar -->
+<div id="statusBar">
+  <span class="status-left" id="statusText">Drop or load an image to begin</span>
+  <span class="status-right" id="cursorInfo">—</span>
+</div>
+
+<!-- Progress Bar -->
+<div id="progressBar"><div class="bar" id="progressFill"></div></div>
+
+<!-- Drop Zone -->
+<div id="dropZone">Drop image here</div>
+
+<!-- Toast -->
+<div id="toast"></div>
+
+<!-- Canvas -->
+<canvas id="canvas"></canvas>
+
+<!-- Hidden file input -->
+<input type="file" id="fileInput" accept="image/*" style="display:none">
+
+<script>
+// ═══════════════════════════════════════
+// STATE
+// ═══════════════════════════════════════
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+
+let img = null;           // Loaded reference image
+let imgCanvas = null;     // Off-screen canvas for pixel reading
+let imgCtx = null;
+
+let arrows = [];          // { id, points: [[x,y],...] }
+let currentPoints = [];   // Current arrow being drawn
+let drawMode = true;
+let arrowCounter = 1;
+let selectedArrow = -1;
+
+// View transform (pan/zoom)
+let viewX = 0, viewY = 0, viewScale = 1;
+let isPanning = false, panStartX = 0, panStartY = 0;
+
+// ═══════════════════════════════════════
+// IMAGE LOADING
+// ═══════════════════════════════════════
+function pickImage() {
+  document.getElementById('fileInput').click();
+}
+
+document.getElementById('fileInput').addEventListener('change', (e) => {
+  if (e.target.files[0]) loadImageFile(e.target.files[0]);
+});
+
+function pasteImage() {
+  navigator.clipboard.read().then(items => {
+    for (const item of items) {
+      for (const type of item.types) {
+        if (type.startsWith('image/')) {
+          item.getType(type).then(blob => loadImageFile(blob));
+          return;
+        }
+      }
+    }
+    toast('No image in clipboard');
+  }).catch(() => toast('Clipboard access denied'));
+}
+
+function loadImageFile(file) {
+  const url = URL.createObjectURL(file);
+  const newImg = new Image();
+  newImg.onload = () => {
+    img = newImg;
+    // Create off-screen canvas for pixel analysis
+    imgCanvas = document.createElement('canvas');
+    imgCanvas.width = img.naturalWidth;
+    imgCanvas.height = img.naturalHeight;
+    imgCtx = imgCanvas.getContext('2d');
+    imgCtx.drawImage(img, 0, 0);
+    buildPixelCache();
+
+    // Reset view
+    fitImageToView();
+    toast(`Image loaded: ${img.naturalWidth}×${img.naturalHeight}`);
+    setStatus(`Image loaded (${img.naturalWidth}×${img.naturalHeight}). Click "Auto Grid" to detect grid, or adjust manually.`);
+    render();
+  };
+  newImg.src = url;
+}
+
+// Also try to load heart-ref.png by default
+(function() {
+  const defImg = new Image();
+  defImg.onload = () => {
+    img = defImg;
+    imgCanvas = document.createElement('canvas');
+    imgCanvas.width = img.naturalWidth;
+    imgCanvas.height = img.naturalHeight;
+    imgCtx = imgCanvas.getContext('2d');
+    imgCtx.drawImage(img, 0, 0);
+    buildPixelCache();
+    fitImageToView();
+    render();
+  };
+  defImg.onerror = () => {};
+  defImg.src = '/heart-ref.png';
+})();
+
+function fitImageToView() {
+  if (!img) return;
+  const cw = window.innerWidth - 280;
+  const ch = window.innerHeight - 66;
+  viewScale = Math.min(cw / img.naturalWidth, ch / img.naturalHeight) * 0.9;
+  viewX = (cw - img.naturalWidth * viewScale) / 2;
+  viewY = (ch - img.naturalHeight * viewScale) / 2;
+}
+
+// Drag & Drop
+['dragenter','dragover'].forEach(evt => {
+  document.addEventListener(evt, e => { e.preventDefault(); document.getElementById('dropZone').classList.add('visible'); });
+});
+['dragleave','drop'].forEach(evt => {
+  document.addEventListener(evt, e => { e.preventDefault(); document.getElementById('dropZone').classList.remove('visible'); });
+});
+document.addEventListener('drop', e => {
+  if (e.dataTransfer.files[0]) loadImageFile(e.dataTransfer.files[0]);
+});
+
+// ═══════════════════════════════════════
+// GRID PARAMETERS
+// ═══════════════════════════════════════
+function getParams() {
+  return {
+    offX: parseFloat(document.getElementById('offX').value),
+    offY: parseFloat(document.getElementById('offY').value),
+    cell: parseFloat(document.getElementById('cellSize').value),
+    gridW: parseInt(document.getElementById('gridW').value),
+    gridH: parseInt(document.getElementById('gridH').value),
+    gridOpacity: parseInt(document.getElementById('gridOpacity').value) / 100,
+    imgOpacity: parseInt(document.getElementById('imgOpacity').value) / 100,
+  };
+}
+
+function setParam(id, val) {
+  document.getElementById(id).value = val;
+}
+
+// Convert screen coords to image pixel coords
+function screenToImage(sx, sy) {
+  return [(sx - viewX) / viewScale, (sy - 44 - viewY) / viewScale];
+}
+
+// Convert image pixel coords to grid coords
+function imageToGrid(ix, iy) {
+  const p = getParams();
+  return [Math.round((ix - p.offX) / p.cell), Math.round((iy - p.offY) / p.cell)];
+}
+
+// Convert grid to image pixel
+function gridToImage(gx, gy) {
+  const p = getParams();
+  return [p.offX + gx * p.cell, p.offY + gy * p.cell];
+}
+
+// Convert grid to screen
+function gridToScreen(gx, gy) {
+  const [ix, iy] = gridToImage(gx, gy);
+  return [viewX + ix * viewScale, 44 + viewY + iy * viewScale];
+}
+
+// Convert screen to grid (snapped)
+function screenToGrid(sx, sy) {
+  const [ix, iy] = screenToImage(sx, sy);
+  return imageToGrid(ix, iy);
+}
+
+// ═══════════════════════════════════════
+// PIXEL ANALYSIS HELPERS
+// ═══════════════════════════════════════
+let pixelBrightness = null; // Pre-computed brightness array
+let pixelW = 0, pixelH = 0;
+
+function buildPixelCache() {
+  if (!imgCtx) return;
+  pixelW = imgCanvas.width;
+  pixelH = imgCanvas.height;
+  const imageData = imgCtx.getImageData(0, 0, pixelW, pixelH);
+  const data = imageData.data;
+  pixelBrightness = new Uint8Array(pixelW * pixelH);
+  for (let i = 0; i < pixelW * pixelH; i++) {
+    const idx = i * 4;
+    pixelBrightness[i] = Math.round((data[idx] + data[idx + 1] + data[idx + 2]) / 3);
+  }
+}
+
+function isDarkPixel(x, y) {
+  const ix = Math.round(x), iy = Math.round(y);
+  if (!pixelBrightness || ix < 0 || iy < 0 || ix >= pixelW || iy >= pixelH) return false;
+  return pixelBrightness[iy * pixelW + ix] < 120;
+}
+
+function hasEdgeBetween(x1, y1, x2, y2) {
+  const p = getParams();
+  const px1 = p.offX + x1 * p.cell, py1 = p.offY + y1 * p.cell;
+  const px2 = p.offX + x2 * p.cell, py2 = p.offY + y2 * p.cell;
+  const steps = 8;
+  let darkCount = 0;
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps;
+    const px = px1 + (px2 - px1) * t, py = py1 + (py2 - py1) * t;
+    let found = false;
+    for (let d = -3; d <= 3; d++) {
+      if (x1 === x2 ? isDarkPixel(px + d, py) : isDarkPixel(px, py + d)) { found = true; break; }
+    }
+    if (found) darkCount++;
+  }
+  return darkCount >= 5;
+}
+
+function hasArrowheadAt(gx, gy, dir) {
+  const p = getParams();
+  const px = p.offX + gx * p.cell, py = p.offY + gy * p.cell;
+  let count = 0;
+  for (let d = 3; d <= 12; d++) {
+    let tx = px, ty = py;
+    if (dir === 'R') tx += d;
+    else if (dir === 'L') tx -= d;
+    else if (dir === 'D') ty += d;
+    else if (dir === 'U') ty -= d;
+    if (isDarkPixel(tx, ty)) count++;
+  }
+  return count >= 5;
+}
+
+// ═══════════════════════════════════════
+// AUTO-DETECT GRID
+// ═══════════════════════════════════════
+async function autoDetectGrid() {
+  if (!imgCtx) { toast('Load an image first!'); return; }
+  if (!pixelBrightness) buildPixelCache();
+  setStatus('Detecting grid...');
+  showProgress(10);
+
+  await sleep(20); // Let UI update
+
+  const w = imgCanvas.width, h = imgCanvas.height;
+
+  // Step 1: Find horizontal line positions by scanning a column in the middle
+  showProgress(30);
+  const testColumns = [Math.round(w * 0.25), Math.round(w * 0.4), Math.round(w * 0.5)];
+  let allHLines = [];
+
+  for (const testX of testColumns) {
+    let inDark = false, start = 0;
+    let lines = [];
+    for (let y = 10; y < h - 10; y++) {
+      const dark = isDarkPixel(testX, y);
+      if (dark && !inDark) { start = y; inDark = true; }
+      if (!dark && inDark) {
+        const center = Math.round((start + y) / 2);
+        const thickness = y - start;
+        if (thickness < 15) lines.push(center); // Skip thick blobs
+        inDark = false;
+      }
+    }
+    if (lines.length > allHLines.length) allHLines = lines;
+  }
+
+  // Step 2: Find consistent spacing
+  showProgress(50);
+  const hSpacings = [];
+  for (let i = 1; i < allHLines.length; i++) {
+    hSpacings.push(allHLines[i] - allHLines[i - 1]);
+  }
+
+  // Find most common spacing (mode)
+  const spacingCounts = {};
+  for (const s of hSpacings) {
+    const rounded = Math.round(s * 2) / 2; // Round to 0.5
+    spacingCounts[rounded] = (spacingCounts[rounded] || 0) + 1;
+  }
+  let bestSpacing = 30, bestCount = 0;
+  for (const [s, c] of Object.entries(spacingCounts)) {
+    if (c > bestCount) { bestCount = c; bestSpacing = parseFloat(s); }
+  }
+
+  // Step 3: Find vertical line positions
+  showProgress(70);
+  const testRows = [Math.round(h * 0.4), Math.round(h * 0.5), Math.round(h * 0.6)];
+  let allVLines = [];
+
+  for (const testY of testRows) {
+    let inDark = false, start = 0;
+    let lines = [];
+    for (let x = 10; x < w - 10; x++) {
+      const dark = isDarkPixel(x, testY);
+      if (dark && !inDark) { start = x; inDark = true; }
+      if (!dark && inDark) {
+        const center = Math.round((start + x) / 2);
+        const thickness = x - start;
+        if (thickness < 15) lines.push(center);
+        inDark = false;
+      }
+    }
+    if (lines.length > allVLines.length) allVLines = lines;
+  }
+
+  // Step 4: Find the leftmost cluster of evenly-spaced vertical lines
+  // to determine origin X
+  const vSpacings = [];
+  for (let i = 1; i < allVLines.length; i++) {
+    vSpacings.push(allVLines[i] - allVLines[i - 1]);
+  }
+  let vBestSpacing = bestSpacing, vBestCount = 0;
+  const vSpCounts = {};
+  for (const s of vSpacings) {
+    const r = Math.round(s * 2) / 2;
+    vSpCounts[r] = (vSpCounts[r] || 0) + 1;
+  }
+  for (const [s, c] of Object.entries(vSpCounts)) {
+    if (c > vBestCount) { vBestCount = c; vBestSpacing = parseFloat(s); }
+  }
+
+  // Average the two spacings for cell size
+  const cellSize = Math.round((bestSpacing + vBestSpacing) / 2 * 2) / 2;
+
+  // Step 5: Find origin (first line positions)
+  const originY = allHLines.length > 0 ? allHLines[0] : 50;
+  const originX = allVLines.length > 0 ? allVLines[0] : 50;
+
+  // Step 6: Find full content bounds by scanning the entire image
+  // This handles sparse patterns (like hearts) where vertical/horizontal
+  // lines don't cross every test row/column
+  let minContentX = w, maxContentX = 0, minContentY = h, maxContentY = 0;
+
+  // Scan every 5th pixel for speed, looking for dark content
+  for (let y = 5; y < h - 5; y += 3) {
+    for (let x = 5; x < w - 5; x += 3) {
+      if (isDarkPixel(x, y)) {
+        if (x < minContentX) minContentX = x;
+        if (x > maxContentX) maxContentX = x;
+        if (y < minContentY) minContentY = y;
+        if (y > maxContentY) maxContentY = y;
+      }
+    }
+  }
+
+  // Use content bounds to determine grid dimensions
+  // Origin should be at or near the first detected content
+  const effectiveOriginX = originX > 0 ? Math.min(originX, minContentX) : minContentX;
+  const effectiveOriginY = originY > 0 ? Math.min(originY, minContentY) : minContentY;
+
+  const gridH = Math.round((maxContentY - effectiveOriginY) / cellSize) + 1;
+  const gridW = Math.round((maxContentX - effectiveOriginX) / cellSize) + 1;
+
+  showProgress(100);
+
+  // Apply
+  setParam('offX', Math.round(originX));
+  setParam('offY', Math.round(originY));
+  setParam('cellSize', cellSize);
+  setParam('gridW', Math.min(gridW, 40));
+  setParam('gridH', Math.min(gridH, 40));
+
+  render();
+  hideProgress();
+  toast(`Grid detected: ${cellSize}px cells, origin (${Math.round(originX)},${Math.round(originY)}), ${gridW}×${gridH}`);
+  setStatus(`Grid auto-detected. Adjust params if needed, then click "Auto Trace" to find arrows.`);
+}
+
+// ═══════════════════════════════════════
+// AUTO-TRACE ARROWS
+// ═══════════════════════════════════════
+async function autoTraceArrows() {
+  if (!imgCtx) { toast('Load an image first!'); return; }
+  if (!pixelBrightness) buildPixelCache();
+
+  const p = getParams();
+  const maxCol = p.gridW - 1, maxRow = p.gridH - 1;
+  setStatus('Scanning edges...');
+  showProgress(10);
+  await sleep(20);
+
+  // Step 1: Detect all edges
+  const k = (x, y) => `${x},${y}`;
+  const adj = {};
+
+  let edgeCount = 0;
+  const totalEdges = maxCol * (maxRow + 1) + (maxCol + 1) * maxRow;
+  let checked = 0;
+
+  // Horizontal edges
+  for (let y = 0; y <= maxRow; y++) {
+    for (let x = 0; x < maxCol; x++) {
+      if (hasEdgeBetween(x, y, x + 1, y)) {
+        const k1 = k(x, y), k2 = k(x + 1, y);
+        if (!adj[k1]) adj[k1] = [];
+        if (!adj[k2]) adj[k2] = [];
+        adj[k1].push(k2);
+        adj[k2].push(k1);
+        edgeCount++;
+      }
+      checked++;
+    }
+    if (checked % 50 === 0) {
+      showProgress(10 + 40 * checked / totalEdges);
+      await sleep(0);
+    }
+  }
+
+  // Vertical edges
+  for (let y = 0; y < maxRow; y++) {
+    for (let x = 0; x <= maxCol; x++) {
+      if (hasEdgeBetween(x, y, x, y + 1)) {
+        const k1 = k(x, y), k2 = k(x, y + 1);
+        if (!adj[k1]) adj[k1] = [];
+        if (!adj[k2]) adj[k2] = [];
+        adj[k1].push(k2);
+        adj[k2].push(k1);
+        edgeCount++;
+      }
+      checked++;
+    }
+    if (checked % 50 === 0) {
+      showProgress(10 + 40 * checked / totalEdges);
+      await sleep(0);
+    }
+  }
+
+  setStatus(`Found ${edgeCount} edges. Tracing arrows...`);
+  showProgress(55);
+  await sleep(20);
+
+  // Step 2: Find degree-1 endpoints and trace paths
+  const endpoints = Object.entries(adj).filter(([_, n]) => n.length === 1).map(([node]) => node);
+  const visited = new Set();
+  const paths = [];
+
+  for (const start of endpoints) {
+    if (visited.has(start)) continue;
+    const path = [start];
+    visited.add(start);
+    let current = start;
+    while (true) {
+      const next = adj[current]?.find(n => !visited.has(n));
+      if (!next) break;
+      visited.add(next);
+      path.push(next);
+      current = next;
+    }
+    paths.push(path.map(n => n.split(',').map(Number)));
+  }
+
+  showProgress(75);
+  await sleep(20);
+
+  // Step 3: Simplify paths (remove intermediate collinear points)
+  function simplifyPath(coords) {
+    if (coords.length <= 2) return coords;
+    const s = [coords[0]];
+    for (let j = 1; j < coords.length - 1; j++) {
+      const [px, py] = coords[j - 1], [cx, cy] = coords[j], [nx, ny] = coords[j + 1];
+      if ((cx - px) !== (nx - cx) || (cy - py) !== (ny - cy)) s.push(coords[j]);
+    }
+    s.push(coords[coords.length - 1]);
+    return s;
+  }
+
+  // Step 4: Detect arrowhead direction and orient tail→head
+  showProgress(85);
+  arrows = [];
+  arrowCounter = 1;
+
+  for (let i = 0; i < paths.length; i++) {
+    let path = paths[i];
+    const start = path[0], end = path[path.length - 1];
+    const sN = path[1], eN = path[path.length - 2];
+
+    const sDir = start[0] > sN[0] ? 'R' : start[0] < sN[0] ? 'L' : start[1] > sN[1] ? 'D' : 'U';
+    const eDir = end[0] > eN[0] ? 'R' : end[0] < eN[0] ? 'L' : end[1] > eN[1] ? 'D' : 'U';
+
+    const sHead = hasArrowheadAt(start[0], start[1], sDir);
+    const eHead = hasArrowheadAt(end[0], end[1], eDir);
+
+    // Orient: tail first, arrowhead last
+    if (sHead && !eHead) {
+      path = path.slice().reverse();
+    }
+
+    const simplified = simplifyPath(path);
+    const id = 'h' + String(arrowCounter).padStart(2, '0');
+    arrows.push({ id, points: simplified });
+    arrowCounter++;
+  }
+
+  showProgress(100);
+  updateArrowList();
+  render();
+  hideProgress();
+  toast(`Traced ${arrows.length} arrows from ${edgeCount} edges`);
+  setStatus(`${arrows.length} arrows traced. Click "Solve" to verify, or "Export" to copy code.`);
+}
+
+// ═══════════════════════════════════════
+// SOLVABILITY CHECK
+// ═══════════════════════════════════════
+function checkSolvable() {
+  if (arrows.length === 0) { toast('No arrows defined'); return; }
+  const p = getParams();
+
+  function getArrowCells(arrow) {
+    const cells = new Set();
+    const pts = arrow.points;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const [x1, y1] = pts[i], [x2, y2] = pts[i + 1];
+      const dx = Math.sign(x2 - x1), dy = Math.sign(y2 - y1);
+      let cx = x1, cy = y1;
+      while (cx !== x2 || cy !== y2) { cells.add(`${cx},${cy}`); cx += dx; cy += dy; }
+      cells.add(`${x2},${y2}`);
+    }
+    return cells;
+  }
+
+  function getEscapeDir(arrow) {
+    const pts = arrow.points;
+    const last = pts[pts.length - 1], prev = pts[pts.length - 2];
+    return { dx: Math.sign(last[0] - prev[0]), dy: Math.sign(last[1] - prev[1]) };
+  }
+
+  function canEscape(arrow, all) {
+    const other = new Set();
+    for (const a of all) if (a.id !== arrow.id) for (const c of getArrowCells(a)) other.add(c);
+    const tip = arrow.points[arrow.points.length - 1];
+    const { dx, dy } = getEscapeDir(arrow);
+    let cx = tip[0] + dx, cy = tip[1] + dy;
+    while (cx >= 0 && cy >= 0 && cx < p.gridW && cy < p.gridH) {
+      if (other.has(`${cx},${cy}`)) return false;
+      cx += dx; cy += dy;
+    }
+    return true;
+  }
+
+  function solve(arr) {
+    if (arr.length === 0) return [];
+    for (const a of arr) {
+      if (canEscape(a, arr)) {
+        const rest = arr.filter(b => b.id !== a.id);
+        const sub = solve(rest);
+        if (sub !== null) return [a, ...sub];
+      }
+    }
+    return null;
+  }
+
+  const t0 = performance.now();
+  const solution = solve([...arrows]);
+  const ms = Math.round(performance.now() - t0);
+
+  if (solution) {
+    toast(`✅ Solvable! (${ms}ms) — ${solution.length} arrows`);
+    setStatus(`Puzzle is SOLVABLE in ${ms}ms. Solution: ${solution.map(a => a.id).join(' → ')}`);
+    document.getElementById('arrowStats').innerHTML = `<span class="badge badge-ok">✓ Solvable</span>`;
+  } else {
+    toast(`❌ NOT solvable (${ms}ms)`);
+    setStatus(`Puzzle is NOT solvable! Check arrow orientations.`);
+    document.getElementById('arrowStats').innerHTML = `<span class="badge badge-err">✗ Unsolvable</span>`;
+  }
+}
+
+// ═══════════════════════════════════════
+// RENDERING
+// ═══════════════════════════════════════
+const COLORS = [
+  '#4fc3f7','#ff7043','#66bb6a','#ab47bc','#ffca28','#ef5350',
+  '#26c6da','#ec407a','#8d6e63','#78909c','#7e57c2','#d4e157',
+  '#ff8a65','#29b6f6','#9ccc65','#26a69a','#5c6bc0','#ffa726',
+];
+
+function render() {
+  const p = getParams();
+  const cw = window.innerWidth - 280;
+  const ch = window.innerHeight - 66;
+  canvas.width = cw;
+  canvas.height = ch;
+  canvas.style.width = cw + 'px';
+  canvas.style.height = ch + 'px';
+
+  ctx.save();
+
+  // Draw image
+  if (img) {
+    ctx.globalAlpha = p.imgOpacity;
+    ctx.drawImage(img, viewX, viewY, img.naturalWidth * viewScale, img.naturalHeight * viewScale);
+    ctx.globalAlpha = 1;
+  }
+
+  // Draw grid lines
+  ctx.strokeStyle = 'rgba(255,100,100,0.3)';
+  ctx.lineWidth = 0.5 * viewScale;
+  ctx.globalAlpha = p.gridOpacity;
+
+  for (let y = 0; y <= p.gridH; y++) {
+    const [sx1, sy1] = gridToScreen(0, y);
+    const [sx2, sy2] = gridToScreen(p.gridW, y);
+    ctx.beginPath(); ctx.moveTo(sx1, sy1 - 44); ctx.lineTo(sx2, sy2 - 44); ctx.stroke();
+  }
+  for (let x = 0; x <= p.gridW; x++) {
+    const [sx1, sy1] = gridToScreen(x, 0);
+    const [sx2, sy2] = gridToScreen(x, p.gridH);
+    ctx.beginPath(); ctx.moveTo(sx1, sy1 - 44); ctx.lineTo(sx2, sy2 - 44); ctx.stroke();
+  }
+
+  // Grid dots
+  ctx.globalAlpha = Math.min(1, p.gridOpacity + 0.2);
+  const dotRadius = Math.max(1.5, 2.5 * viewScale);
+  for (let y = 0; y <= p.gridH; y++) {
+    for (let x = 0; x <= p.gridW; x++) {
+      const [sx, sy] = gridToScreen(x, y);
+      ctx.fillStyle = 'rgba(255,80,80,0.7)';
+      ctx.beginPath(); ctx.arc(sx, sy - 44, dotRadius, 0, Math.PI * 2); ctx.fill();
+
+      // Coordinate labels (only if zoomed enough)
+      if (viewScale > 0.6) {
+        ctx.fillStyle = 'rgba(255,255,100,0.5)';
+        ctx.font = `${Math.max(7, 8 * viewScale)}px monospace`;
+        ctx.fillText(`${x},${y}`, sx + 4 * viewScale, sy - 44 - 4 * viewScale);
+      }
+    }
+  }
+  ctx.globalAlpha = 1;
+
+  // Draw completed arrows
+  arrows.forEach((arrow, idx) => {
+    const color = COLORS[idx % COLORS.length];
+    const isSelected = idx === selectedArrow;
+    drawArrowOnCanvas(arrow.points, color, arrow.id, isSelected);
+  });
+
+  // Draw current arrow being drawn
+  if (currentPoints.length > 0) {
+    drawArrowOnCanvas(currentPoints, '#ffffff', 'new', false);
+  }
+
+  ctx.restore();
+}
+
+function drawArrowOnCanvas(points, color, label, highlight) {
+  if (points.length < 1) return;
+
+  const lineW = highlight ? 4 : 2.5;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = lineW * viewScale;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  if (highlight) {
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 8;
+  }
+
+  if (points.length >= 2) {
+    ctx.beginPath();
+    for (let i = 0; i < points.length; i++) {
+      const [sx, sy] = gridToScreen(points[i][0], points[i][1]);
+      if (i === 0) ctx.moveTo(sx, sy - 44); else ctx.lineTo(sx, sy - 44);
+    }
+    ctx.stroke();
+
+    // Arrowhead triangle
+    const last = points[points.length - 1], prev = points[points.length - 2];
+    const dx = Math.sign(last[0] - prev[0]), dy = Math.sign(last[1] - prev[1]);
+    const [tx, ty] = gridToScreen(last[0], last[1]);
+    const sz = 6 * viewScale;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(tx + dx * sz * 1.8, ty - 44 + dy * sz * 1.8);
+    if (dx !== 0) {
+      ctx.lineTo(tx - dx * 2, ty - 44 - sz);
+      ctx.lineTo(tx - dx * 2, ty - 44 + sz);
+    } else {
+      ctx.lineTo(tx - sz, ty - 44 - dy * 2);
+      ctx.lineTo(tx + sz, ty - 44 - dy * 2);
+    }
+    ctx.closePath(); ctx.fill();
+  }
+
+  // Tail dot
+  const [sx, sy] = gridToScreen(points[0][0], points[0][1]);
+  ctx.fillStyle = color;
+  ctx.beginPath(); ctx.arc(sx, sy - 44, 4 * viewScale, 0, Math.PI * 2); ctx.fill();
+
+  // Label
+  if (viewScale > 0.4) {
+    ctx.fillStyle = color;
+    ctx.font = `bold ${Math.max(8, 10 * viewScale)}px monospace`;
+    ctx.fillText(label, sx + 6 * viewScale, sy - 44 - 6 * viewScale);
+  }
+
+  ctx.shadowColor = 'transparent';
+  ctx.shadowBlur = 0;
+}
+
+// ═══════════════════════════════════════
+// DRAWING MODE
+// ═══════════════════════════════════════
+function toggleDraw() {
+  drawMode = !drawMode;
+  document.getElementById('btnDraw').className = drawMode ? 'btn-active' : 'btn-primary';
+  canvas.style.cursor = drawMode ? 'crosshair' : 'grab';
+}
+
+function finishArrow() {
+  if (currentPoints.length >= 2) {
+    const id = 'h' + String(arrowCounter).padStart(2, '0');
+    arrows.push({ id, points: [...currentPoints] });
+    arrowCounter++;
+    currentPoints = [];
+    updateArrowList();
+    render();
+    setStatus(`Arrow ${id} added. ${arrows.length} total.`);
+  } else {
+    toast('Need at least 2 points');
+  }
+}
+
+function undoPoint() {
+  if (currentPoints.length > 0) { currentPoints.pop(); render(); }
+  else if (arrows.length > 0) {
+    arrows.pop();
+    arrowCounter = arrows.length + 1;
+    updateArrowList();
+    render();
+  }
+}
+
+function clearAll() {
+  if (arrows.length > 0 && !confirm('Clear all arrows?')) return;
+  arrows = []; currentPoints = []; arrowCounter = 1; selectedArrow = -1;
+  updateArrowList(); render();
+  setStatus('All cleared');
+}
+
+// ═══════════════════════════════════════
+// ARROW LIST UI
+// ═══════════════════════════════════════
+function updateArrowList() {
+  document.getElementById('arrowCount').textContent = arrows.length;
+  let html = '';
+  arrows.forEach((a, i) => {
+    const pts = a.points.map(p => `(${p[0]},${p[1]})`).join('→');
+    const color = COLORS[i % COLORS.length];
+    const sel = i === selectedArrow ? ' selected' : '';
+    html += `<div class="arrow-item${sel}" style="border-color:${color}" onclick="selectArrow(${i})">
+      <span>${a.id}: ${pts}</span>
+      <span class="del" onclick="event.stopPropagation();deleteArrow(${i})">✕</span>
+    </div>`;
+  });
+  document.getElementById('arrowList').innerHTML = html;
+}
+
+function selectArrow(idx) {
+  selectedArrow = selectedArrow === idx ? -1 : idx;
+  updateArrowList();
+  render();
+}
+
+function deleteArrow(idx) {
+  arrows.splice(idx, 1);
+  arrows.forEach((a, i) => a.id = 'h' + String(i + 1).padStart(2, '0'));
+  arrowCounter = arrows.length + 1;
+  if (selectedArrow === idx) selectedArrow = -1;
+  else if (selectedArrow > idx) selectedArrow--;
+  updateArrowList();
+  render();
+}
+
+// ═══════════════════════════════════════
+// EXPORT
+// ═══════════════════════════════════════
+function toggleExport() {
+  const panel = document.getElementById('exportPanel');
+  panel.classList.toggle('open');
+  if (panel.classList.contains('open')) exportData();
+}
+
+function exportData() {
+  const p = getParams();
+  let js = `  // Grid: ${p.gridW}×${p.gridH}, ${arrows.length} arrows\n`;
+  js += `  {\n    id: LEVEL_ID, gridW: ${p.gridW}, gridH: ${p.gridH},\n    arrows: [\n`;
+  arrows.forEach(a => {
+    const pts = a.points.map(p => `[${p[0]},${p[1]}]`).join(', ');
+    js += `      { id: '${a.id}', points: [${pts}] },\n`;
+  });
+  js += `    ],\n  }`;
+  document.getElementById('exportArea').value = js;
+
+  // Auto-copy
+  navigator.clipboard.writeText(js).then(() => toast('Copied to clipboard!')).catch(() => {});
+}
+
+// ═══════════════════════════════════════
+// MOUSE / KEYBOARD
+// ═══════════════════════════════════════
+canvas.addEventListener('mousemove', (e) => {
+  if (isPanning) {
+    viewX += e.clientX - panStartX;
+    viewY += e.clientY - panStartY;
+    panStartX = e.clientX;
+    panStartY = e.clientY;
+    render();
+    return;
+  }
+
+  const [gx, gy] = screenToGrid(e.clientX, e.clientY);
+  document.getElementById('cursorInfo').textContent = `Grid: (${gx}, ${gy})`;
+  render();
+
+  // Show snap cursor for drawing
+  if (drawMode && currentPoints.length > 0) {
+    const [sx, sy] = gridToScreen(gx, gy);
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(sx, sy - 44, 8, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+});
+
+canvas.addEventListener('mousedown', (e) => {
+  if (e.button === 1 || (e.button === 0 && e.altKey) || (!drawMode && e.button === 0)) {
+    isPanning = true;
+    panStartX = e.clientX;
+    panStartY = e.clientY;
+    canvas.style.cursor = 'grabbing';
+    return;
+  }
+});
+
+canvas.addEventListener('mouseup', (e) => {
+  if (isPanning) {
+    isPanning = false;
+    canvas.style.cursor = drawMode ? 'crosshair' : 'grab';
+  }
+});
+
+canvas.addEventListener('click', (e) => {
+  if (!drawMode || e.altKey) return;
+  const [gx, gy] = screenToGrid(e.clientX, e.clientY);
+
+  if (currentPoints.length > 0) {
+    const last = currentPoints[currentPoints.length - 1];
+    if (gx === last[0] && gy === last[1]) return;
+    if (gx !== last[0] && gy !== last[1]) {
+      toast('Must be axis-aligned (H or V)');
+      return;
+    }
+  }
+
+  currentPoints.push([gx, gy]);
+  setStatus(`Point (${gx},${gy}) — ${currentPoints.length} pts. Enter to finish.`);
+  render();
+});
+
+canvas.addEventListener('dblclick', (e) => {
+  if (drawMode && currentPoints.length >= 2) {
+    finishArrow();
+  }
+});
+
+// Zoom
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const [ix, iy] = screenToImage(e.clientX, e.clientY);
+  const factor = e.deltaY < 0 ? 1.15 : 0.87;
+  viewScale *= factor;
+  viewScale = Math.max(0.1, Math.min(10, viewScale));
+  viewX = e.clientX - ix * viewScale;
+  viewY = e.clientY - 44 - iy * viewScale;
+  render();
+});
+
+// Keyboard
+document.addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+
+  if (e.key === 'Enter') finishArrow();
+  if (e.key === 'z' || e.key === 'Z') undoPoint();
+  if (e.key === 'Escape') { currentPoints = []; render(); }
+  if (e.key === 'd' || e.key === 'D') toggleDraw();
+  if (e.key === 'e' || e.key === 'E') toggleExport();
+  if (e.key === 'f' || e.key === 'F') { fitImageToView(); render(); }
+  if (e.key === 'Delete' && selectedArrow >= 0) deleteArrow(selectedArrow);
+});
+
+// ═══════════════════════════════════════
+// UI HELPERS
+// ═══════════════════════════════════════
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(el._timer);
+  el._timer = setTimeout(() => el.classList.remove('show'), 3000);
+}
+
+function setStatus(msg) {
+  document.getElementById('statusText').textContent = msg;
+}
+
+function showProgress(pct) {
+  document.getElementById('progressFill').style.width = pct + '%';
+}
+
+function hideProgress() {
+  setTimeout(() => { document.getElementById('progressFill').style.width = '0%'; }, 500);
+}
+
+function sleep(ms) {
+  return new Promise(r => setTimeout(r, ms));
+}
+
+// Init
+document.querySelectorAll('#toolbar input').forEach(el => {
+  el.addEventListener('input', render);
+});
+window.addEventListener('resize', () => { render(); });
+
+// Initial render
+render();
+setStatus('Drag & drop an image, or click Load/Paste. Then "Auto Grid" → "Auto Trace" → "Solve" → "Export".');
+</script>
+</body>
+</html>

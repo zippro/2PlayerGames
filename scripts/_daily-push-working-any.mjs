@@ -34,7 +34,9 @@ for (const f of months) {
   const j = JSON.parse(readFileSync(join(dir, f), 'utf8'));
   for (const [date, b] of Object.entries(j)) {
     if (byId.has(date)) replaced++; else added++;
-    byId.set(date, { id: date, date, gridW: b.gridW, gridH: b.gridH, arrows: b.arrows });
+    const prev = byId.get(date) || {};
+    // keep the day's own picture/caption (Take Me Out dailies carry image+title) — a rebuild must never drop them
+    byId.set(date, { id: date, date, gridW: b.gridW, gridH: b.gridH, arrows: b.arrows, ...(prev.image ? { image: prev.image } : {}), ...(prev.title ? { title: prev.title } : {}) });
   }
 }
 const levels = [...byId.values()].sort((a, b) => a.id.localeCompare(b.id));

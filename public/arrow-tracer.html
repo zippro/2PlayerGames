@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html>
+<head>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { background: #f4f1fa; font-family: monospace; display: flex; }
+#canvas-wrap { flex: 1; display: flex; justify-content: center; align-items: center; padding: 20px; }
+canvas { background: #fff; border: 1px solid #ccc; }
+#panel { width: 420px; padding: 10px; background: #222; color: #eee; overflow-y: auto; height: 100vh; }
+textarea { width: 100%; height: 300px; font: 11px monospace; background: #111; color: #0f0; border: 1px solid #444; padding: 5px; }
+button { margin: 4px 2px; padding: 6px 12px; cursor: pointer; background: #444; color: #fff; border: none; border-radius: 4px; }
+button:hover { background: #666; }
+.info { font-size: 11px; color: #aaa; margin: 4px 0; }
+#status { color: #ff0; margin: 5px 0; }
+</style>
+</head>
+<body>
+<div id="canvas-wrap"><canvas id="c"></canvas></div>
+<div id="panel">
+  <h3>Arrow Tracer</h3>
+  <div class="info">Grid: <input id="gw" type="number" value="13" style="width:40px"> x <input id="gh" type="number" value="15" style="width:40px"> Cell: <input id="cs" type="number" value="45" style="width:40px"></div>
+  <div id="status"></div>
+  <button onclick="render()">Render</button>
+  <button onclick="exportJS()">Export JS</button>
+  <button onclick="clearAll()">Clear</button>
+  <button onclick="testSolve()">Test Solvability</button>
+  <div class="info">Paste arrow JSON array below:</div>
+  <textarea id="data">[
+  { "id": "a1", "points": [[1,0],[2,0]] }
+]</textarea>
+  <div class="info" style="margin-top:10px">Export (JS format):</div>
+  <textarea id="output" style="height:200px; color:#0ff;" readonly></textarea>
+</div>
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+let gridW, gridH, cellSize, margin = 30;
+let arrows = [];
+
+function parse() {
+  try {
+    arrows = JSON.parse(document.getElementById('data').value);
+    document.getElementById('status').textContent = arrows.length + ' arrows parsed OK';
+    document.getElementById('status').style.color = '#0f0';
+    return true;
+  } catch(e) {
+    document.getElementById('status').textContent = 'PARSE ERROR: ' + e.message;
+    document.getElementById('status').style.color = '#f00';
+    return false;
+  }
+}
+
+function render() {
+  gridW = parseInt(document.getElementById('gw').value);
+  gridH = parseInt(document.getElementById('gh').value);
+  cellSize = parseInt(document.getElementById('cs').value);
+  
+  canvas.width = gridW * cellSize + margin * 2;
+  canvas.height = gridH * cellSize + margin * 2;
+  
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  
+  // Grid dots
+  for (let y = 0; y <= gridH; y++) {
+    for (let x = 0; x <= gridW; x++) {
+      const px = margin + x * cellSize;
+      const py = margin + y * cellSize;
+      ctx.beginPath();
+      ctx.arc(px, py, 2.5, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(0,0,0,0.15)';
+      ctx.fill();
+    }
+  }
+  
+  // Col/row labels
+  ctx.fillStyle = 'rgba(0,0,200,0.4)';
+  ctx.font = '9px monospace';
+  for (let x = 0; x <= gridW; x++) ctx.fillText(x, margin + x * cellSize - 3, margin - 10);
+  for (let y = 0; y <= gridH; y++) ctx.fillText(y, margin - 18, margin + y * cellSize + 4);
+  
+  if (!parse()) return;
+  
+  // Draw arrows
+  const colors = ['#1a1a2e','#16213e','#0f3460','#533483','#e94560','#2d6a4f','#d4a373','#264653','#e76f51','#2a9d8f','#e9c46a','#606c38','#bc6c25','#023047','#fb8500','#8338ec','#ff006e','#3a86ff','#006d77','#83c5be'];
+  
+  arrows.forEach((arrow, idx) => {
+    const pts = arrow.points;
+    if (pts.length < 2) return;
+    
+    const color = colors[idx % colors.length];
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2.5;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    
+    // Draw path
+    ctx.beginPath();
+    for (let i = 0; i < pts.length; i++) {
+      const px = margin + pts[i][0] * cellSize;
+      const py = margin + pts[i][1] * cellSize;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+    
+    // Draw arrowhead at last point
+    const last = pts[pts.length - 1];
+    const prev = pts[pts.length - 2];
+    const dx = Math.sign(last[0] - prev[0]);
+    const dy = Math.sign(last[1] - prev[1]);
+    const tipX = margin + last[0] * cellSize;
+    const tipY = margin + last[1] * cellSize;
+    const sz = 8;
+    
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(tipX + dx * sz, tipY + dy * sz);
+    if (dx !== 0) {
+      ctx.lineTo(tipX - dx * 3, tipY - sz/1.5);
+      ctx.lineTo(tipX - dx * 3, tipY + sz/1.5);
+    } else {
+      ctx.lineTo(tipX - sz/1.5, tipY - dy * 3);
+      ctx.lineTo(tipX + sz/1.5, tipY - dy * 3);
+    }
+    ctx.closePath();
+    ctx.fill();
+    
+    // Label
+    ctx.fillStyle = color;
+    ctx.font = 'bold 9px monospace';
+    const mid = pts[0];
+    ctx.fillText(arrow.id, margin + mid[0] * cellSize + 4, margin + mid[1] * cellSize - 5);
+  });
+}
+
+function exportJS() {
+  if (!parse()) return;
+  let js = '';
+  arrows.forEach(a => {
+    const pts = a.points.map(p => '[' + p.join(', ') + ']').join(', ');
+    js += "      { id: '" + a.id + "', points: [" + pts + "] },\n";
+  });
+  document.getElementById('output').value = js;
+}
+
+function clearAll() {
+  document.getElementById('data').value = '[]';
+  render();
+}
+
+function getEscapeDir(arrow) {
+  const pts = arrow.points;
+  const last = pts[pts.length - 1];
+  const prev = pts[pts.length - 2];
+  return { dx: Math.sign(last[0] - prev[0]), dy: Math.sign(last[1] - prev[1]) };
+}
+
+function getArrowCells(arrow) {
+  const cells = new Set();
+  const pts = arrow.points;
+  for (let i = 1; i < pts.length; i++) {
+    let [x, y] = pts[i-1];
+    const [ex, ey] = pts[i];
+    const sdx = Math.sign(ex - x), sdy = Math.sign(ey - y);
+    while (x !== ex || y !== ey) {
+      cells.add(x+','+y);
+      x += sdx; y += sdy;
+    }
+    cells.add(ex+','+ey);
+  }
+  return cells;
+}
+
+function canEscape(arrow, allArrows, gw, gh) {
+  const dir = getEscapeDir(arrow);
+  const tip = arrow.points[arrow.points.length - 1];
+  const myCells = getArrowCells(arrow);
+  const otherCells = new Set();
+  allArrows.forEach(a => { if (a.id !== arrow.id) getArrowCells(a).forEach(c => otherCells.add(c)); });
+  
+  let cx = tip[0] + dir.dx, cy = tip[1] + dir.dy;
+  while (cx >= 0 && cy >= 0 && cx < gw && cy < gh) {
+    if (otherCells.has(cx+','+cy)) return false;
+    cx += dir.dx; cy += dir.dy;
+  }
+  return true;
+}
+
+function testSolve() {
+  if (!parse()) return;
+  const gw = parseInt(document.getElementById('gw').value);
+  const gh = parseInt(document.getElementById('gh').value);
+  let remaining = arrows.map(a => ({...a, points: a.points.map(p => [...p])}));
+  let order = [];
+  let round = 0;
+  while (remaining.length > 0) {
+    round++;
+    const escapable = remaining.filter(a => canEscape(a, remaining, gw, gh));
+    if (escapable.length === 0) {
+      document.getElementById('status').textContent = 'STUCK at round ' + round + '! ' + remaining.length + ' remaining: ' + remaining.map(a=>a.id).join(', ');
+      document.getElementById('status').style.color = '#f00';
+      return;
+    }
+    order.push(escapable[0].id);
+    remaining = remaining.filter(a => a.id !== escapable[0].id);
+  }
+  document.getElementById('status').textContent = 'SOLVABLE! ' + order.length + ' arrows. Order: ' + order.join(' → ');
+  document.getElementById('status').style.color = '#0f0';
+}
+
+render();
+</script>
+</body>
+</html>

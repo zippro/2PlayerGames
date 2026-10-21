@@ -36,7 +36,9 @@ for (const m of MONTHS) { const j = JSON.parse(readFileSync(join(dir, m + '.json
 let replaced = 0, added = 0, untouched = 0;
 const byId = new Map(ws.levels.map(l => [l.id, l]));
 for (const [date, b] of Object.entries(incoming)) {
-  const next = { id: date, date, gridW: b.gridW, gridH: b.gridH, arrows: b.arrows };
+  const prev = byId.get(date) || {};
+  // keep the day's own picture/caption (Take Me Out dailies carry image+title) — a rebuild must never drop them
+  const next = { id: date, date, gridW: b.gridW, gridH: b.gridH, arrows: b.arrows, ...(prev.image ? { image: prev.image } : {}), ...(prev.title ? { title: prev.title } : {}) };
   if (byId.has(date)) { replaced++; byId.set(date, next); } else { added++; byId.set(date, next); }
 }
 for (const l of ws.levels) if (!incoming[l.id]) untouched++;

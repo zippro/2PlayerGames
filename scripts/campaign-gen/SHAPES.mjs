@@ -69,6 +69,16 @@ const shapes = {
     if (y < H * 0.82) return Math.abs(x - cx) <= W * 0.13;
     return Math.abs(x - cx) <= W * 0.40;
   },
+  // The daily rota (build-daily-v2) also cycles a hexagon and an octagon; same formulas.
+  hexagon: (W, H, x, y) => {
+    const dx = (x - (W - 1) / 2) / (W / 2), dy = (y - (H - 1) / 2) / (H / 2);
+    return Math.abs(dy) + 0.5 * Math.abs(dx) <= 1.02;
+  },
+  octagon: (W, H, x, y) => {
+    const dx = (x - (W - 1) / 2) / (W / 2), dy = (y - (H - 1) / 2) / (H / 2);
+    return Math.abs(dx) + Math.abs(dy) <= 1.45;
+  },
+  ellipse: (W, H, x, y) => shapes.disc(W, H, x, y),
 };
 
 export const SHAPE_NAMES = Object.keys(shapes);

@@ -2,7 +2,7 @@
 
 import { useState, useCallback, useEffect, useRef, useMemo } from 'react';
 import { sounds, vibrate } from '@/lib/sounds';
-import { LEVELS, canArrowEscape, getEscapeDir, getArrowCells, solve, getLegalMoves, getBlockerDistance } from '@/lib/arrowLevels';
+import { LEVELS, getEscapableIds, getEscapeDir, getArrowCells, solve, getLegalMoves, getBlockerDistance, getDifficulty } from '@/lib/arrowLevels';
 import { hasDailyChallenge, fetchDailyChallenge, CHALLENGE_MONTHS, loadDailyProgress, saveDailyProgress } from '@/lib/dailyChallenges';
 import { FLAGS, renderFlag, loadProfile, saveProfile } from '@/lib/leagueProfile';
 import { LEAGUE_TIERS, getCurrentWeekId, getWeekTimeRemaining, loadLeagueData, saveLeagueData, addArrows, getLeaderboard } from '@/lib/leagueSystem';
@@ -331,6 +331,66 @@ function computeArrowhead(vPts, cs, zf = 1, isDaily = false) {
   };
 }
 
+// ─── Shared cartoon-hand artwork ───
+// Drawn pointing straight UP in a 0 0 200 240 viewBox (clean vertical edges), with the fingertip
+// apex at (75, 18). Reused by the tap pointer and the two pinch hands, rotated as needed.
+const HAND_SKIN = '#EFC9A1', HAND_LINE = '#7C4A2D', HAND_NAIL = '#F8E8D0';
+const HAND_D = 'M 75 18 C 85 14 93 21 93 34 L 93 106 C 105 97 119 98 127 110 C 136 101 150 102 158 114 C 168 107 181 115 183 133 C 188 159 185 185 171 199 C 157 213 131 219 107 217 C 91 216 77 211 67 201 C 61 195 57 187 56 179 C 47 183 37 177 37 166 C 37 155 45 148 55 150 C 61 151 66 151 64 141 C 60 119 58 68 58 44 C 58 30 64 21 75 18 Z';
+function HandShape() {
+  return (
+    <>
+      {/* index finger + curled fist + thumb as one outline (no internal seams) */}
+      <path fill={HAND_SKIN} stroke={HAND_LINE} strokeWidth="8.5" strokeLinejoin="round" strokeLinecap="round" d={HAND_D} />
+      {/* fingernail */}
+      <path fill={HAND_NAIL} d="M 75 31 C 84 31 88 41 86 51 C 84 60 70 61 67 51 C 64 42 67 32 75 31 Z" />
+      {/* knuckle creases on the curled fingers */}
+      <g fill="none" stroke={HAND_LINE} strokeWidth="4.5" strokeLinecap="round" opacity="0.75">
+        <path d="M 118 116 q 8 -6 16 1" />
+        <path d="M 146 119 q 8 -6 15 2" />
+        <path d="M 92 112 q -6 8 1 16" />
+      </g>
+    </>
+  );
+}
+
+// ─── Tutorial pointing hand (drawn in board SVG coordinates) ───
+// Tan cartoon hand with the index finger pointing up-left (rotated -28° about the fingertip).
+// The fingertip sits exactly at (x, y); the fist hangs to the lower-right.
+function TapHand({ x, y, cs }) {
+  const W = cs * 2.2;
+  const H = W * 240 / 200;
+  const svgX = x - (75 / 200) * W;
+  const svgY = y - (18 / 240) * H;
+  return (
+    <svg x={svgX} y={svgY} width={W} height={H} viewBox="0 0 200 240"
+      style={{ overflow: 'visible', filter: 'drop-shadow(0 5px 5px rgba(0,0,0,0.3))' }}>
+      <g transform="rotate(-28 75 18)"><HandShape /></g>
+    </svg>
+  );
+}
+
+// ─── Pinch-to-zoom tutorial (two hands spreading apart along a diagonal) ───
+function PinchHands() {
+  return (
+    <svg width="172" height="158" viewBox="0 0 240 220" style={{ overflow: 'visible' }}>
+      {/* lower-left hand, finger pointing up-right toward centre; spreads down-left */}
+      <g style={{ animation: 'tutPinchHandA 1.9s ease-in-out infinite' }}>
+        <g transform="translate(108 124) rotate(45) scale(0.42) translate(-75 -18)"
+          style={{ filter: 'drop-shadow(0 4px 4px rgba(0,0,0,0.3))' }}>
+          <HandShape />
+        </g>
+      </g>
+      {/* upper-right hand, finger pointing down-left toward centre; spreads up-right */}
+      <g style={{ animation: 'tutPinchHandB 1.9s ease-in-out infinite' }}>
+        <g transform="translate(132 96) rotate(225) scale(0.42) translate(-75 -18)"
+          style={{ filter: 'drop-shadow(0 4px 4px rgba(0,0,0,0.3))' }}>
+          <HandShape />
+        </g>
+      </g>
+    </svg>
+  );
+}
+
 // ─── Hearts display ───
 function HeartsHUD({ hearts, maxHearts, regenTimeLeft }) {
   return (
@@ -479,6 +539,14 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
   const arrowsRef = useRef([]);
   const flyingIdRef = useRef(null);
   const blockedFlyIdRef = useRef(null);
+  // Tracks transient setTimeouts (win sequence, out-of-hearts, badges, hints) so
+  // they can be cancelled on level change / unmount — otherwise a stale timer can
+  // fire setPhase/setState after the player has already left the level.
+  const transientTimersRef = useRef([]);
+  const clearTransientTimers = useCallback(() => {
+    transientTimersRef.current.forEach(clearTimeout);
+    transientTimersRef.current.length = 0; // clear in place (don't reassign .current)
+  }, []);
 
 
   // ── Cleanup RAFs and timeouts on unmount ──
@@ -490,8 +558,19 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
       if (levelTransRafRef.current) cancelAnimationFrame(levelTransRafRef.current);
       if (shakeTimeoutRef.current) clearTimeout(shakeTimeoutRef.current);
       if (clueTimeoutRef.current) clearTimeout(clueTimeoutRef.current);
+      if (tapTutTimerRef.current) clearTimeout(tapTutTimerRef.current);
+      if (zoomTutTimerRef.current) clearTimeout(zoomTutTimerRef.current);
+      if (zoomStartTimerRef.current) clearTimeout(zoomStartTimerRef.current);
+      transientTimersRef.current.forEach(clearTimeout);
     };
   }, []);
+
+  // Clear the post-win fade-in flag once, in an effect (not during render).
+  useEffect(() => {
+    if (!cameFromWin) return;
+    const t = setTimeout(() => setCameFromWin(false), 50);
+    return () => clearTimeout(t);
+  }, [cameFromWin]);
 
   // ── Idle clue ticker: show after CLUE_IDLE_MS of no moves ──
   useEffect(() => {
@@ -505,10 +584,41 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
   // ── Zoom state ──
   const [zoom, setZoom] = useState(1);
   const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
+  // Duration of the CSS transition that animates the board scale. We animate the zoom
+  // by changing `zoom` ONCE and letting the compositor tween the transform, instead of
+  // re-rendering every arrow each frame — so it stays smooth on 100+ arrow boards.
+  const [zoomDurMs, setZoomDurMs] = useState(550);
+  // Zoom factor used to size strokes/arrowheads. Kept on a ref (not the live `zoom`) so
+  // a zoom/pan gesture never re-renders the arrows — the board is a stable, memoized layer
+  // that the compositor simply scales.
+  const zoomRenderRef = useRef(1);
+  const [loadSeq, setLoadSeq] = useState(0); // bumped on every level (re)load → re-runs the auto-zoom effect
+  const zoomAppliedKeyRef = useRef(null);  // which (load, level) the auto-zoom effect has handled
+  const zoomStartTimerRef = useRef(null);  // pending "begin auto-zoom" timeout
   const pinchRef = useRef({ active: false, startDist: 0, startZoom: 1 });
   const panRef = useRef({ active: false, startX: 0, startY: 0, startPanX: 0, startPanY: 0 });
-  const MIN_ZOOM = 0.8;
-  const MAX_ZOOM = 3;
+  const MIN_ZOOM = 1; // limit zoom-out: never shrink below the full-board (fit) view
+  const maxZoomRef = useRef(3); // pinch-in ceiling; raised for dense boards (set from cellSize below)
+
+  // ── Tutorials ──
+  const [tapTut, setTapTut] = useState(false);   // pointing-hand "tap an arrow" hint (level 1)
+  const [zoomTut, setZoomTut] = useState(false);  // pinch-to-zoom hint (level 6 + first auto-zoom)
+  const tapTutTimerRef = useRef(null);
+  const zoomTutTimerRef = useRef(null);
+
+  // Show the pinch-to-zoom hint once ever, after `delayMs`. Used by level 6 (post-intro) and by
+  // the first board that auto-zooms (post-zoom).
+  const showPinchTut = useCallback((delayMs) => {
+    const testActive = (() => { try { return localStorage.getItem('arrow-test-mode') === 'true'; } catch { return false; } })();
+    const seen = (() => { try { return localStorage.getItem('arrow-zoom-tut') === 'done'; } catch { return true; } })();
+    if (testActive || seen) return;
+    if (zoomTutTimerRef.current) clearTimeout(zoomTutTimerRef.current);
+    zoomTutTimerRef.current = setTimeout(() => {
+      setZoomTut(true);
+      try { localStorage.setItem('arrow-zoom-tut', 'done'); } catch {}
+      zoomTutTimerRef.current = setTimeout(() => setZoomTut(false), 5500);
+    }, delayMs);
+  }, []);
 
   // ── Grid overlay toggle ──
   const [showGrid, setShowGrid] = useState(false);
@@ -519,6 +629,17 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
   const [userProfile, setUserProfile] = useState(() => loadProfile());
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [showLeagueInfo, setShowLeagueInfo] = useState(false);
+  // Promotion / demotion result from the week that just ended (set by loadLeagueData on a new week)
+  const [seasonResult, setSeasonResult] = useState(() => leagueData.lastSeasonResult || null);
+  const dismissSeasonResult = useCallback(() => {
+    setSeasonResult(null);
+    const data = loadLeagueData();
+    if (data.lastSeasonResult) {
+      delete data.lastSeasonResult;
+      saveLeagueData(data);
+      setLeagueData({ ...data });
+    }
+  }, []);
 
   const [leagueTimeLeft, setLeagueTimeLeft] = useState(() => getWeekTimeRemaining());
   const [levelTransition, setLevelTransition] = useState(null); // { oldLevel, newLevel }
@@ -572,6 +693,70 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
     );
   }, [currentLevel, containerSize]);
   cellSizeRef.current = cellSize;
+  // Denser boards (more grids → smaller cells) get a higher pinch-in ceiling so the player can
+  // zoom in far enough to read them; sparse boards keep the standard 3×. (~52px ≈ a comfortable
+  // fully-zoomed cell.) Zoom-out is floored at 1× (MIN_ZOOM), i.e. the whole board always fits.
+  maxZoomRef.current = Math.min(8, Math.max(3, 52 / (cellSize || 40)));
+
+  // ── Auto-zoom for dense grids ──
+  // Runs once the board is actually measured (cellSize reflects the real container). We change
+  // `zoom` ONE time and let the CSS transition tween the transform on the compositor — smooth on
+  // 100+ arrow boards, unlike the old per-frame requestAnimationFrame which re-rendered every
+  // arrow each frame. The first dense board the player meets also triggers the pinch/drag hint.
+  useEffect(() => {
+    if (phase !== 'playing' || !currentLevel || !cellSize) return;
+    const isDaily = !!activeDailyDate;
+    // Key includes loadSeq so a RESTART of the same level (currentLevelId unchanged) still
+    // re-zooms, while a mere cellSize change (resize) does not re-trigger the animation/hint.
+    const key = `${loadSeq}:${isDaily ? `d:${activeDailyDate}` : `l:${currentLevelId}`}`;
+    // Campaign threshold raised to 12 so cramped-but-fitting boards like level 6 (cells ~10–11px)
+    // get a GENTLE zoom that keeps the whole board on screen, while genuinely dense boards still
+    // hit the 1.5× cap. With TARGET 12: cell 10 → 1.2×, cell 11 → ~1.1×, cell ≤8 → 1.5×.
+    const MIN_COMFORTABLE_CELL = isDaily ? 11 : 12;
+    const TARGET_CELL = isDaily ? 13 : 12;
+    // Compute the zoom from a given cell size:
+    //  • genuinely dense boards (want ≥ 1.5) zoom fully and pan to explore;
+    //  • a "gentle" zoom is only applied if the board's ARROW CONTENT can grow while every arrow
+    //    — including ones at the very edge (e.g. level 6's far-left pair) — stays fully on-screen
+    //    AND tappable, with a comfortable gutter. Heart-style boards whose arrows reach the edge
+    //    therefore get NO auto-zoom rather than clipping/untappable edge arrows. Manual pinch is
+    //    still available (and the pinch hint teaches it).
+    const EDGE_PAD = 18; // px gutter the outermost arrows keep from the screen edge
+    const zoomFor = (cs) => {
+      if (cs >= MIN_COMFORTABLE_CELL) return 1;
+      const want = Math.min(TARGET_CELL / cs, 1.5);
+      if (want >= 1.5) return want; // dense: full zoom + pan
+      const availW = containerSize.w || 375;
+      const contentW = currentLevel.gridW * cs;          // arrows span the full content width
+      const fitContent = (availW - 2 * EDGE_PAD) / contentW;
+      const z = Math.min(want, fitContent);
+      return z > 1.04 ? z : 1; // ignore imperceptible zoom (board already fills the width)
+    };
+    const targetZoom = zoomFor(cellSize);
+    // Keep stroke/arrowhead sizing matched to the settled zoom whenever cellSize settles.
+    zoomRenderRef.current = targetZoom;
+    if (zoomAppliedKeyRef.current === key) return; // zoom + hint already handled for this level
+    zoomAppliedKeyRef.current = key;
+    if (targetZoom <= 1) { setZoomDurMs(550); return; }
+    const zoomDelay = INTRO_DURATION_MS;  // begin after the entrance draw-in finishes
+    const zoomMs = 1300;
+    setZoomDurMs(zoomMs);
+    // Timeout lives on a ref (cleared on level change/unmount), NOT in this effect's cleanup —
+    // cellSize can settle a moment after mount, re-running the effect, and a cleanup here would
+    // cancel the pending zoom before it ever fires. Recompute from the SETTLED cell size at fire
+    // time so the zoom matches the actually-rendered board (avoids the stale-size overflow bug).
+    if (zoomStartTimerRef.current) clearTimeout(zoomStartTimerRef.current);
+    zoomStartTimerRef.current = setTimeout(() => {
+      const tz = zoomFor(cellSizeRef.current || cellSize);
+      zoomRenderRef.current = tz;
+      setZoom(tz);
+    }, zoomDelay);
+    // If a player reaches an auto-zoom board without having seen the pinch hint yet (e.g. they
+    // skipped level 6), show it once the zoom settles.
+    showPinchTut(zoomDelay + zoomMs + 250);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, currentLevel, currentLevelId, activeDailyDate, cellSize, loadSeq]);
+
   arrowsRef.current = arrows;
   flyingIdRef.current = flyingId;
   blockedFlyIdRef.current = blockedFlyId;
@@ -589,16 +774,10 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
     return dots;
   }, [currentLevel]);
 
-  // Which arrows can escape
+  // Which arrows can escape — batched O(n·path) check (single occupancy map for the whole board)
   const escapableIds = useMemo(() => {
     if (!currentLevel) return new Set();
-    const ids = new Set();
-    for (const arrow of arrows) {
-      if (canArrowEscape(arrow, arrows, currentLevel.gridW, currentLevel.gridH)) {
-        ids.add(arrow.id);
-      }
-    }
-    return ids;
+    return getEscapableIds(arrows, currentLevel.gridW, currentLevel.gridH);
   }, [arrows, currentLevel]);
 
   // Cells currently covered by remaining arrows (exclude flying arrow so dots appear instantly)
@@ -615,6 +794,7 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
   const loadLevel = useCallback((id) => {
     const level = LEVELS.find(l => l.id === id);
     if (!level) return;
+    clearTransientTimers(); // cancel any pending win/out-of-hearts/badge timers from the previous level
     setCurrentLevelId(id);
     setArrows(level.arrows.map(a => ({ ...a, points: a.points.map(p => [...p]) })));
     setMoveCount(0);
@@ -635,36 +815,27 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
     setWinCelebration(false);
     setConfetti([]);
     setExtractProgress(0);
-    // Auto-zoom: only for dense grids where arrows are too small
+    // ── Reset zoom; the actual auto-zoom decision is made by an effect once the board is
+    // measured (see the auto-zoom effect). Animating it there with a single state change +
+    // CSS transition keeps it smooth on 100+ arrow boards (vs. re-rendering every frame). ──
     setZoom(1);
     setPanOffset({ x: 0, y: 0 });
-    const padding = 28;
-    const availW = (containerSize.w || 400) - padding * 2;
-    const availH = (containerSize.h || 600) - 190;
-    const rawCs = Math.min(
-      Math.floor(availW / level.gridW),
-      Math.floor(availH / level.gridH),
-      52
-    );
-    const MIN_COMFORTABLE_CELL = 10;
-    const TARGET_CELL = 15;
-    if (rawCs < MIN_COMFORTABLE_CELL) {
-      const targetZoom = Math.min(TARGET_CELL / rawCs, 1.5);
-      // Smooth animated zoom-in with easing
-      const zoomDelay = 400;
-      const zoomDuration = 1200; // 1.2s smooth zoom
-      setTimeout(() => {
-        const zoomStart = performance.now();
-        const animateZoom = (now) => {
-          const t = Math.min(1, (now - zoomStart) / zoomDuration);
-          // easeOutCubic for smooth deceleration
-          const eased = 1 - Math.pow(1 - t, 3);
-          setZoom(1 + (targetZoom - 1) * eased);
-          if (t < 1) requestAnimationFrame(animateZoom);
-        };
-        requestAnimationFrame(animateZoom);
-      }, zoomDelay);
+    zoomRenderRef.current = 1;
+    setZoomDurMs(550);
+    setLoadSeq(s => s + 1); // re-run the auto-zoom effect for this (re)load
+    if (zoomStartTimerRef.current) clearTimeout(zoomStartTimerRef.current);
+    setTapTut(false);
+    setZoomTut(false);
+    if (tapTutTimerRef.current) clearTimeout(tapTutTimerRef.current);
+    if (zoomTutTimerRef.current) clearTimeout(zoomTutTimerRef.current);
+    // First level: show the tap hand once the arrows have drawn in (until the player learns it).
+    const testActive = (() => { try { return localStorage.getItem('arrow-test-mode') === 'true'; } catch { return false; } })();
+    const seenTapTut = (() => { try { return localStorage.getItem('arrow-tap-tut') === 'done'; } catch { return true; } })();
+    if (!testActive && id === 1 && !seenTapTut) {
+      tapTutTimerRef.current = setTimeout(() => setTapTut(true), INTRO_DURATION_MS + 250);
     }
+    // Level 6 is the first large board (28×24, small cells) — teach pinch-to-zoom here, once.
+    if (id === 6) showPinchTut(INTRO_DURATION_MS + 700);
     setShowGrid(false);
     if (extractRafRef.current) cancelAnimationFrame(extractRafRef.current);
     if (blockedRafRef.current) cancelAnimationFrame(blockedRafRef.current);
@@ -688,7 +859,7 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
       }
     };
     introRafRef.current = requestAnimationFrame(animateIntro);
-  }, []);
+  }, [showPinchTut, clearTransientTimers]);
 
   // ── Load a daily challenge level by date (level data is fetched on demand) ──
   const loadDailyLevel = useCallback(async (dateStr) => {
@@ -719,8 +890,17 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
     setWinCelebration(false);
     setConfetti([]);
     setExtractProgress(0);
+    // Reset zoom; the auto-zoom effect handles the smooth zoom-in once the board is measured.
     setZoom(1);
     setPanOffset({ x: 0, y: 0 });
+    zoomRenderRef.current = 1;
+    setZoomDurMs(550);
+    setLoadSeq(s => s + 1); // re-run the auto-zoom effect for this (re)load
+    if (zoomStartTimerRef.current) clearTimeout(zoomStartTimerRef.current);
+    setTapTut(false);
+    setZoomTut(false);
+    if (tapTutTimerRef.current) clearTimeout(tapTutTimerRef.current);
+    if (zoomTutTimerRef.current) clearTimeout(zoomTutTimerRef.current);
     setShowGrid(false);
     if (extractRafRef.current) cancelAnimationFrame(extractRafRef.current);
     if (blockedRafRef.current) cancelAnimationFrame(blockedRafRef.current);
@@ -729,31 +909,6 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
     if (clueTimeoutRef.current) clearTimeout(clueTimeoutRef.current);
     levelStartTime.current = Date.now();
     setPhase('playing');
-
-    // Auto-zoom: these daily boards are large, so cells render tiny — zoom in
-    // smoothly (same behavior as the campaign levels) so they're playable.
-    const padding = 28;
-    const availW = (containerSize.w || 400) - padding * 2;
-    const availH = (containerSize.h || 600) - 190;
-    const rawCs = Math.min(Math.floor(availW / level.gridW), Math.floor(availH / level.gridH), 52);
-    // Daily boards are sized to FIT the screen, so only nudge zoom when cells are genuinely
-    // tiny (very small device); normally the whole board shows fit-to-screen, no panning.
-    const MIN_COMFORTABLE_CELL = 11;
-    const TARGET_CELL = 13;
-    if (rawCs < MIN_COMFORTABLE_CELL) {
-      const targetZoom = Math.min(TARGET_CELL / rawCs, 1.5);
-      setTimeout(() => {
-        const zoomStart = performance.now();
-        const zoomDuration = 1200;
-        const animateZoom = (now) => {
-          const t = Math.min(1, (now - zoomStart) / zoomDuration);
-          const eased = 1 - Math.pow(1 - t, 3);
-          setZoom(1 + (targetZoom - 1) * eased);
-          if (t < 1) requestAnimationFrame(animateZoom);
-        };
-        requestAnimationFrame(animateZoom);
-      }, 400);
-    }
 
     // Entrance animation
     setIntroProgress(0);
@@ -778,6 +933,8 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
   }, []);
 
   const handleTouchStart = useCallback((e) => {
+    // Any touch on the board dismisses the pinch/drag hint.
+    if (zoomTut) { setZoomTut(false); if (zoomTutTimerRef.current) clearTimeout(zoomTutTimerRef.current); }
     if (e.touches.length === 2) {
       e.preventDefault();
       const dist = getTouchDist(e.touches[0], e.touches[1]);
@@ -792,14 +949,14 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
         startPanY: panOffset.y,
       };
     }
-  }, [getTouchDist, zoom, panOffset]);
+  }, [getTouchDist, zoom, panOffset, zoomTut]);
 
   const handleTouchMove = useCallback((e) => {
     if (e.touches.length === 2 && pinchRef.current.active) {
       e.preventDefault();
       const dist = getTouchDist(e.touches[0], e.touches[1]);
       const scale = dist / pinchRef.current.startDist;
-      const newZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, pinchRef.current.startZoom * scale));
+      const newZoom = Math.min(maxZoomRef.current, Math.max(MIN_ZOOM, pinchRef.current.startZoom * scale));
       setZoom(newZoom);
     } else if (e.touches.length === 1 && panRef.current.active && zoom > 1) {
       const dx = e.touches[0].clientX - panRef.current.startX;
@@ -825,7 +982,7 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
     if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
       const delta = e.deltaY > 0 ? -0.1 : 0.1;
-      setZoom(z => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z + delta)));
+      setZoom(z => Math.min(maxZoomRef.current, Math.max(MIN_ZOOM, z + delta)));
     }
   }, []);
 
@@ -839,6 +996,12 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
     if (flyingId || levelComplete || blockedFlyId) return;
     lastMoveTimeRef.current = Date.now();
     setShowClueTicker(false);
+    // First arrow tap dismisses the tap-hand tutorial (and marks it learned for good).
+    if (tapTut) {
+      setTapTut(false);
+      if (tapTutTimerRef.current) clearTimeout(tapTutTimerRef.current);
+      try { localStorage.setItem('arrow-tap-tut', 'done'); } catch {}
+    }
     const arrow = arrows.find(a => a.id === arrowId);
     if (!arrow) return;
 
@@ -875,8 +1038,8 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
             return next;
           });
 
-          setTimeout(() => setWinFadeOut(true), 2500);
-          setTimeout(() => {
+          transientTimersRef.current.push(setTimeout(() => setWinFadeOut(true), 2500));
+          transientTimersRef.current.push(setTimeout(() => {
             setWinCelebration(false);
             setWinFadeOut(false);
             setWinText('');
@@ -884,7 +1047,7 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
             setCameFromWin(true);
             setSelectTab('challenges');
             setPhase('levelSelect');
-          }, 3500);
+          }, 3500));
         } else {
           // ── Regular level win ──
           setProgress(prev2 => {
@@ -895,8 +1058,8 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
             return next;
           });
 
-          setTimeout(() => setWinFadeOut(true), 2500);
-          setTimeout(() => {
+          transientTimersRef.current.push(setTimeout(() => setWinFadeOut(true), 2500));
+          transientTimersRef.current.push(setTimeout(() => {
             setWinCelebration(false);
             setWinFadeOut(false);
             setWinText('');
@@ -905,10 +1068,10 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
             setLevelTransition({ oldLevel: currentLevelId, newLevel: currentLevelId + 1 });
             setSavedGameState(null);
             setPhase('levelSelect');
-            setTimeout(() => {
+            transientTimersRef.current.push(setTimeout(() => {
               setLevelTransition(null);
-            }, 1000);
-          }, 3500);
+            }, 1000));
+          }, 3500));
         }
       }
 
@@ -970,25 +1133,22 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
           setExtractProgress(0);
           setFlyingId(null);
           if (typeof window !== 'undefined' && window.Ignis && window.Ignis.clearTrail) window.Ignis.clearTrail();
-          setArrows(prev => {
-            const remaining = prev.filter(a => a.id !== arrowId);
-            // +1 arrow sorted for league score
-            const updated = addArrows(1);
-            setLeagueData({ ...updated });
-            // 50% progress badge
-            if (currentLevel) {
-              const total = currentLevel.arrows.length;
-              const removed = total - remaining.length;
-              if (removed === Math.ceil(total / 2) && total >= 10) {
-                setHalfwayBadge(true);
-                setTimeout(() => setHalfwayBadge(false), 2000);
-              }
+          // Side effects run exactly once here (RAF completion). They must NOT live
+          // inside the setArrows updater — updaters must be pure and React may call
+          // them more than once, which would double-count the league score.
+          const updated = addArrows(1);
+          setLeagueData({ ...updated });
+          setArrows(prev => prev.filter(a => a.id !== arrowId));
+          // 50% progress badge — exactly one arrow leaves per extraction
+          if (currentLevel) {
+            const total = currentLevel.arrows.length;
+            const removed = total - (arrows.length - 1);
+            if (removed === Math.ceil(total / 2) && total >= 10) {
+              setHalfwayBadge(true);
+              const tid = setTimeout(() => setHalfwayBadge(false), 2000);
+              transientTimersRef.current.push(tid);
             }
-            if (remaining.length === 0) {
-              // Already handled above — just cleanup
-            }
-            return remaining;
-          });
+          }
         }
       };
 
@@ -1046,7 +1206,7 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
 
           setHearts(prev => {
             const newCount = Math.max(0, prev - 1);
-            if (newCount === 0) setTimeout(() => setPhase('outOfHearts'), 800);
+            if (newCount === 0) transientTimersRef.current.push(setTimeout(() => setPhase('outOfHearts'), 800));
             return newCount;
           });
           return;
@@ -1057,7 +1217,7 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
 
       blockedRafRef.current = requestAnimationFrame(animateBlocked);
     }
-  }, [arrows, escapableIds, flyingId, levelComplete, blockedFlyId, moveCount, heartsLost, currentLevelId, currentLevel, autoSolving, activeDailyDate]);
+  }, [arrows, escapableIds, flyingId, levelComplete, blockedFlyId, moveCount, heartsLost, currentLevelId, currentLevel, autoSolving, activeDailyDate, tapTut]);
   handleArrowTapRef.current = handleArrowTap;
   escapableIdsRef.current = escapableIds;
 
@@ -1142,7 +1302,8 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
     // Lines must stay a CONSTANT proportion of the visible cell at every zoom. The board is
     // CSS-scaled by `zoom`, so the floor is small + divided by zoom → it only binds when cells
     // get truly tiny; otherwise the proportional term (cs*0.18) wins → always ~18%, never fat.
-    const zf = Math.max(1, zoom);
+    // Use the settled zoom (ref) — NOT live `zoom` — so pinch/pan/auto-zoom never re-render arrows.
+    const zf = Math.max(1, zoomRenderRef.current);
     const isDaily = !!activeDailyDate;
     // Daily levels use a slightly bolder line (22%, capped 30%) to suit their big cells; regular
     // levels keep their original 18% weight so levels 1-200 render exactly as before.
@@ -1315,7 +1476,7 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
       <g
         key={arrow.id}
         id={`arrow-g-${arrow.id}`}
-        onClick={(e) => { e.stopPropagation(); handleArrowTap(arrow.id); }}
+        onClick={(e) => { e.stopPropagation(); handleArrowTapRef.current?.(arrow.id); }}
         style={{
           cursor: introProgress >= 1 ? 'pointer' : 'default',
           animation: isShaking ? 'arrowShake 0.5s ease' : 'none',
@@ -1345,6 +1506,58 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
       </g>
     );
   };
+
+  // ── Memoized board layer (dots + arrows + guides) ──
+  // This is the expensive part: up to ~230 arrows, each with path geometry. We memoize it on
+  // the GAMEPLAY state only — deliberately NOT on `zoom`/`panOffset`. So pinching, panning, and
+  // the auto-zoom animation just re-composite this stable layer on the GPU instead of
+  // re-rendering every arrow each frame (which is what made zoom stutter on dense boards).
+  const cs = cellSize;
+  const boardLayer = useMemo(() => {
+    if (!currentLevel) return null;
+    return (
+      <>
+        {/* Grid dots — hidden under arrows, appear instantly on removal */}
+        {[...occupiedDots].map(key => {
+          if (currentArrowCells.has(key)) return null;
+          const [x, y] = key.split(',').map(Number);
+          return (
+            <circle key={`dot-${x}-${y}`} cx={x * cs} cy={y * cs}
+              r={Math.max(2.5, cs * 0.045)}
+              fill={theme.dotColor} />
+          );
+        })}
+        {/* Arrows */}
+        {arrows.map(arrow => renderArrow(arrow))}
+        {/* Arrow path guide lines — rendered ON TOP of arrows */}
+        {showGrid && arrows.map(arrow => {
+          const tip = arrow.points[arrow.points.length - 1];
+          const prev = arrow.points[arrow.points.length - 2];
+          const dx = Math.sign(tip[0] - prev[0]);
+          const dy = Math.sign(tip[1] - prev[1]);
+          let ex = tip[0], ey = tip[1];
+          if (dx > 0) ex = currentLevel.gridW - 1;
+          else if (dx < 0) ex = 0;
+          if (dy > 0) ey = currentLevel.gridH - 1;
+          else if (dy < 0) ey = 0;
+          return (
+            <g key={`guide-${arrow.id}`}>
+              <line x1={tip[0] * cs} y1={tip[1] * cs} x2={ex * cs} y2={ey * cs}
+                stroke="#7B5EF7" strokeWidth={1.5} strokeOpacity={0.35} strokeDasharray="4 3" strokeLinecap="round" />
+              <polyline points={arrow.points.map(([x, y]) => `${x * cs},${y * cs}`).join(' ')}
+                fill="none" stroke="#7B5EF7" strokeWidth={1.5} strokeOpacity={0.2} strokeLinejoin="round" strokeLinecap="round" />
+            </g>
+          );
+        })}
+      </>
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    arrows, cs, currentLevel, showGrid, occupiedDots, currentArrowCells,
+    hintArrowId, flyingId, shakeArrow, blockedFlyId, blockedRedIds,
+    extractProgress, blockedFlyData, blockedFlyProgress, introProgress,
+    activeDailyDate, themeName,
+  ]);
 
   // ── League timer refresh ──
   useEffect(() => {
@@ -1384,30 +1597,44 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
       }
     }
 
-    // Records data
+    // ── League / daily derived stats (for profile + collections) ──
+    const completionPct = totalLevels > 0 ? Math.round((totalCompleted / totalLevels) * 100) : 0;
+    const totalDailies = Object.keys(dailyProgress).length;
+    const seasonHistory = (leagueData.seasonHistory || []).slice().reverse(); // newest first
+    const bestRank = seasonHistory.length ? Math.min(...seasonHistory.map(s => s.rank)) : null;
+    const highestTier = seasonHistory.reduce((m, s) => Math.max(m, s.tierIndex), leagueData.tierIndex);
+    const promotionsWon = seasonHistory.filter(s => s.rank <= 5).length;
+
+    // Records data — personal bests across play, league, and dailies
     const records = [
       { icon: <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#FF6B00" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg>, label: 'Longest Streak', value: longestStreak, sub: 'consecutive levels' },
       { icon: <svg width="28" height="28" viewBox="0 0 24 24" fill="#FFD700" stroke="#FFD700" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>, label: 'Perfect Games', value: perfectCount, sub: 'no hearts lost' },
       { icon: <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#F59E0B" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5C7 4 7 7 7 7"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5C17 4 17 7 17 7"/><path d="M4 22h16"/><path d="M10 22V8"/><path d="M14 22V8"/><rect x="6" y="8" width="12" height="6" rx="1"/></svg>, label: 'Levels Cleared', value: totalCompleted, sub: `of ${totalLevels}` },
+      { icon: <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#4A6CF7" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="8" r="6"/><path d="M15.477 12.89 17 22l-5-3-5 3 1.523-9.11"/></svg>, label: 'Best Rank', value: bestRank ? `#${bestRank}` : '—', sub: 'best league finish' },
+      { icon: <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#10B981" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><polyline points="9 16 11 18 15 14"/></svg>, label: 'Dailies Solved', value: totalDailies, sub: 'daily challenges' },
+      { icon: <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#8B5CF6" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg>, label: 'Total Moves', value: totalMoves, sub: 'taps made' },
     ];
 
-    // Badges
+    // Badges — milestones across levels, perfection, streaks, leagues, dailies
     const badges = [
       { icon: <svg width="26" height="26" viewBox="0 0 24 24" fill="#FFD700" stroke="#E5A000" strokeWidth="1.5"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>, label: 'First Steps', desc: 'Complete your first level', progress: Math.min(totalCompleted, 1), target: 1 },
-      { icon: <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#06B6D4" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 3h12l4 6-10 13L2 9z"/><path d="M11 3l1 6h6"/><path d="M2 9h20"/></svg>, label: 'Diamond Player', desc: 'Complete 10 levels', progress: Math.min(totalCompleted, 10), target: 10 },
+      { icon: <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#F59E0B" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>, label: 'Century', desc: 'Complete 100 levels', progress: Math.min(totalCompleted, 100), target: 100 },
       { icon: <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#8B5CF6" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="8" r="7"/><polyline points="8.21 13.89 7 23 12 20 17 23 15.79 13.88"/></svg>, label: 'Perfect Run', desc: 'Complete a level with no hearts lost', progress: Math.min(perfectCount, 1), target: 1 },
+      { icon: <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#06B6D4" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 3h12l4 6-10 13L2 9z"/><path d="M11 3l1 6h6"/><path d="M2 9h20"/></svg>, label: 'Flawless', desc: 'Earn 25 perfect games', progress: Math.min(perfectCount, 25), target: 25 },
       { icon: <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#FF6B00" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg>, label: 'On Fire', desc: 'Complete 5 levels in a row', progress: Math.min(longestStreak, 5), target: 5 },
+      { icon: <svg width="26" height="26" viewBox="0 0 24 24" fill="#C0C0C0" stroke="#A0A0A0" strokeWidth="1.5" strokeLinejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>, label: 'Silver Tier', desc: 'Reach the Silver League', progress: Math.min(highestTier, 1), target: 1 },
+      { icon: <svg width="26" height="26" viewBox="0 0 24 24" fill="#FFD700" stroke="#DAA520" strokeWidth="1.5" strokeLinejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>, label: 'Gold Tier', desc: 'Reach the Gold League', progress: Math.min(highestTier, 2), target: 2 },
+      { icon: <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#10B981" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><polyline points="9 16 11 18 15 14"/></svg>, label: 'Daily Grinder', desc: 'Solve 7 daily challenges', progress: Math.min(totalDailies, 7), target: 7 },
       { icon: <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#7C3AED" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 2a8 8 0 0 0-8 8c0 6 8 12 8 12s8-6 8-12a8 8 0 0 0-8-8z"/><circle cx="12" cy="10" r="3"/></svg>, label: 'Master Mind', desc: `Complete all ${totalLevels} levels`, progress: Math.min(totalCompleted, totalLevels), target: totalLevels },
     ];
 
 
     const fadeIn = cameFromWin;
-    if (cameFromWin) setTimeout(() => setCameFromWin(false), 50);
 
     const currentLvl = LEVELS.find(l => l.id === progress.unlocked) || LEVELS[0];
-    const ac = currentLvl.arrows.length;
-    const diffLabel = ac <= 15 ? 'Easy' : ac <= 25 ? 'Normal' : ac <= 50 ? 'Hard' : ac <= 90 ? 'Very Hard' : 'Super Hard';
-    const diffColor = diffLabel === 'Easy' ? '#50C878' : diffLabel === 'Normal' ? '#4A6CF7' : diffLabel === 'Hard' ? '#FF8C00' : diffLabel === 'Very Hard' ? '#FF4444' : '#9B1DEA';
+    const _diff = getDifficulty(currentLvl);
+    const diffLabel = _diff.label;
+    const diffColor = _diff.color;
 
     const bottomTabs = [
       { id: 'home', label: 'Home', iconPath: 'M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z' },
@@ -1433,7 +1660,7 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
       }}>
         {/* ── Top Bar ── */}
         <div style={{
-          padding: '14px 16px', display: 'flex', justifyContent: 'space-between',
+          padding: 'calc(14px + env(safe-area-inset-top)) 16px 14px', display: 'flex', justifyContent: 'space-between',
           alignItems: 'center', position: 'relative', zIndex: 5,
         }}>
           <button onClick={() => setSelectTab('settings')} style={{
@@ -1449,6 +1676,18 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
           >
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
           </button>
+
+          {/* Daily streak — centered over the logo (home only) */}
+          {selectTab === 'home' && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, pointerEvents: 'none' }}>
+              <svg width="30" height="30" viewBox="0 0 24 24" style={{ filter: 'drop-shadow(0 1px 3px rgba(241,85,30,0.5))' }}>
+                <path d="M13.5.67s.74 2.65.74 4.8c0 2.06-1.35 3.73-3.41 3.73-2.07 0-3.63-1.67-3.63-3.73l.03-.36C5.21 7.51 4 10.62 4 14c0 4.42 3.58 8 8 8s8-3.58 8-8C20 8.61 17.41 3.8 13.5.67z" fill="#F1551E"/>
+                <path d="M11.71 19c-1.78 0-3.22-1.4-3.22-3.14 0-1.62 1.05-2.76 2.81-3.12 1.77-.36 3.6-1.21 4.62-2.58.39 1.29.59 2.65.59 4.04 0 2.65-2.15 4.8-4.8 4.8z" fill="#FF9A4D"/>
+              </svg>
+              <span style={{ fontFamily: 'var(--font-display)', fontSize: 20, fontWeight: 900, color: ARROW_COLOR, lineHeight: 1 }}>{currentStreak}</span>
+            </div>
+          )}
+
           <button onClick={toggleTheme} style={{
             width: 42, height: 42, borderRadius: 14, background: theme.cardBg,
             border: `1px solid ${theme.cardBorder}`, cursor: 'pointer',
@@ -1523,6 +1762,9 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
                   setExtractProgress(0);
                   setZoom(1);
                   setPanOffset({ x: 0, y: 0 });
+                  zoomRenderRef.current = 1;
+                  setZoomDurMs(550);
+                  setLoadSeq(seq => seq + 1); // re-run auto-zoom for the resumed level
                   setShowGrid(false);
                   setIntroProgress(1);
                   setPhase('playing');
@@ -1546,19 +1788,8 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
               onPointerLeave={e => e.currentTarget.style.transform = 'scale(1)'}
               >{savedGameState && savedGameState.levelId === progress.unlocked ? 'CONTINUE' : 'PLAY'}</button>
 
-              {/* Daily Streak + Feature Cards Row */}
+              {/* Feature Cards Row (streak moved to the top bar, over the logo) */}
               <div style={{ display: 'flex', alignItems: 'center', gap: 12, width: '100%', marginTop: 28 }}>
-                {/* Streak Pill */}
-                <div style={{
-                  display: 'flex', alignItems: 'center', gap: 6,
-                  padding: '8px 14px', borderRadius: 14,
-                  background: theme.cardBg, border: `1px solid ${theme.cardBorder}`,
-                  backdropFilter: 'blur(10px)', WebkitBackdropFilter: 'blur(10px)',
-                }}>
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="#FF6B35" stroke="#FF6B35" strokeWidth="1"><path d="M12 23c-3.866 0-7-2.686-7-6 0-1.794.826-3.465 1.604-4.876C7.806 10.09 9 8 9 6c0-.552.112-1.09.326-1.593C10.194 2.532 11.72 2 12 2c.28 0 1.806.532 2.674 2.407C14.888 4.91 15 5.448 15 6c0 2-1.194 4.09-2.396 6.124C13.826 14.535 19 17.206 19 17c0 3.314-3.134 6-7 6z"/></svg>
-                  <span style={{ fontFamily: 'var(--font-display)', fontSize: 16, fontWeight: 900, color: ARROW_COLOR }}>{currentStreak}</span>
-                </div>
-
                 {/* Leagues Card */}
                 <div onClick={() => setSelectTab('league')} style={{
                   flex: 1, borderRadius: 14, padding: '12px 10px',
@@ -1999,11 +2230,11 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
 
                     {/* How scoring works */}
                     <div style={{ width: '100%', padding: '14px 16px', borderRadius: 14, background: theme.cardBg, border: `1px solid ${theme.cardBorder}` }}>
-                      <span style={{ fontFamily: 'var(--font-display)', fontSize: 12, fontWeight: 800, color: ARROW_COLOR, marginBottom: 8, display: 'block' }}>How scoring works:</span>
+                      <span style={{ fontFamily: 'var(--font-display)', fontSize: 12, fontWeight: 800, color: ARROW_COLOR, marginBottom: 8, display: 'block' }}>How scoring works</span>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#50C878" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
-                          <span style={{ fontSize: 13, color: theme.muted, lineHeight: 1.4 }}>Every arrow you sort out earns <span style={{ color: '#50C878', fontWeight: 700 }}>+1 point</span></span>
+                          <span style={{ fontSize: 13, color: theme.muted, lineHeight: 1.4 }}>Every arrow you sort out earns <span style={{ color: '#50C878', fontWeight: 700 }}>+1 arrow</span></span>
                         </div>
                         <div style={{ fontSize: 12, color: theme.muted, lineHeight: 1.5 }}>
                           Play levels and daily challenges to sort arrows and climb the leaderboard!
@@ -2026,73 +2257,99 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
             <div style={{ flex: 1, overflowY: 'auto', padding: '16px', position: 'relative' }}>
 
               {/* ═══ PROFILE CARD ═══ */}
-              <div style={{
-                background: theme.recordCardBg,
-                borderRadius: 20, padding: '24px 20px 20px',
-                marginBottom: 20,
-                border: `1px solid ${theme.cardBorder}`,
-                backdropFilter: 'blur(14px)', WebkitBackdropFilter: 'blur(14px)',
-                position: 'relative',
-              }}>
-                {/* Edit button */}
-                <button onClick={() => setShowProfileModal(true)} style={{
-                  position: 'absolute', top: 14, right: 14, width: 30, height: 30, borderRadius: 10,
-                  background: theme.cardBg, border: `1px solid ${theme.cardBorder}`, cursor: 'pointer',
-                  display: 'flex', alignItems: 'center', justifyContent: 'center',
-                  transition: 'transform 0.1s ease',
-                }}
-                onPointerDown={e => e.currentTarget.style.transform = 'scale(0.9)'}
-                onPointerUp={e => e.currentTarget.style.transform = 'scale(1)'}
-                onPointerLeave={e => e.currentTarget.style.transform = 'scale(1)'}
-                >
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke={theme.muted} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
-                </button>
-
-                {/* Avatar row */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 18 }}>
+              {(() => {
+                const tier = LEAGUE_TIERS[leagueData.tierIndex];
+                const profileStats = [
+                  { value: totalCompleted, label: 'Cleared', color: '#F59E0B', icon: <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#F59E0B" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5C7 4 7 7 7 7"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5C17 4 17 7 17 7"/><path d="M4 22h16"/><path d="M10 22V8"/><path d="M14 22V8"/><rect x="6" y="8" width="12" height="6" rx="1"/></svg> },
+                  { value: perfectCount, label: 'Perfect', color: '#FFD700', icon: <svg width="17" height="17" viewBox="0 0 24 24" fill="#FFD700" stroke="#FFD700" strokeWidth="1.5"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg> },
+                  { value: longestStreak, label: 'Best Streak', color: '#FF6B00', icon: <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#FF6B00" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg> },
+                  { value: leagueData.score || 0, label: 'This Week', color: '#50C878', icon: <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#50C878" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg> },
+                  { value: bestRank ? `#${bestRank}` : '—', label: 'Best Rank', color: '#4A6CF7', icon: <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#4A6CF7" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="8" r="6"/><path d="M15.477 12.89 17 22l-5-3-5 3 1.523-9.11"/></svg> },
+                  { value: totalDailies, label: 'Dailies', color: '#06B6D4', icon: <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#06B6D4" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg> },
+                ];
+                return (
                   <div style={{
-                    width: 56, height: 56, borderRadius: 28, overflow: 'hidden', flexShrink: 0,
-                    border: `3px solid ${LEAGUE_TIERS[leagueData.tierIndex].color}`,
-                    boxShadow: `0 0 16px ${LEAGUE_TIERS[leagueData.tierIndex].color}30`,
-                  }} dangerouslySetInnerHTML={{ __html: renderFlag(userProfile.flagId, 56) }} />
-                  <div style={{ flex: 1 }}>
-                    <div style={{ fontFamily: 'var(--font-display)', fontSize: 18, fontWeight: 900, color: ARROW_COLOR, lineHeight: 1.2, marginBottom: 4 }}>
-                      {userProfile.username}
+                    background: `linear-gradient(160deg, ${tier.color}1F, ${theme.recordCardBg} 60%)`,
+                    borderRadius: 22, padding: '22px 20px 20px',
+                    marginBottom: 20,
+                    border: `1px solid ${tier.color}33`,
+                    backdropFilter: 'blur(14px)', WebkitBackdropFilter: 'blur(14px)',
+                    position: 'relative', overflow: 'hidden',
+                  }}>
+                    {/* soft tier glow */}
+                    <div style={{ position: 'absolute', top: -40, right: -30, width: 120, height: 120, borderRadius: '50%', background: `radial-gradient(circle, ${tier.color}26, transparent 70%)`, pointerEvents: 'none' }} />
+
+                    {/* Edit button */}
+                    <button onClick={() => setShowProfileModal(true)} style={{
+                      position: 'absolute', top: 14, right: 14, width: 32, height: 32, borderRadius: 10,
+                      background: theme.cardBg, border: `1px solid ${theme.cardBorder}`, cursor: 'pointer',
+                      display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1,
+                      transition: 'transform 0.1s ease',
+                    }}
+                    onPointerDown={e => e.currentTarget.style.transform = 'scale(0.9)'}
+                    onPointerUp={e => e.currentTarget.style.transform = 'scale(1)'}
+                    onPointerLeave={e => e.currentTarget.style.transform = 'scale(1)'}
+                    >
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke={theme.muted} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+                    </button>
+
+                    {/* Avatar row */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 18 }}>
+                      <div style={{
+                        width: 60, height: 60, borderRadius: 30, overflow: 'hidden', flexShrink: 0,
+                        border: `3px solid ${tier.color}`,
+                        boxShadow: `0 0 18px ${tier.color}40`,
+                      }} dangerouslySetInnerHTML={{ __html: renderFlag(userProfile.flagId, 60) }} />
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontFamily: 'var(--font-display)', fontSize: 19, fontWeight: 900, color: ARROW_COLOR, lineHeight: 1.2, marginBottom: 5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {userProfile.username}
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '3px 10px 3px 6px', borderRadius: 10, background: `${tier.color}22` }}>
+                            <svg width="14" height="14" viewBox="0 0 72 72">
+                              <defs><linearGradient id="prof-shield" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={tier.shieldGrad[0]} /><stop offset="100%" stopColor={tier.shieldGrad[1]} /></linearGradient></defs>
+                              <path d="M36 4L8 16v20c0 18 12 28 28 32 16-4 28-14 28-32V16z" fill="url(#prof-shield)" />
+                            </svg>
+                            <span style={{ fontFamily: 'var(--font-display)', fontSize: 11, fontWeight: 800, color: tier.color }}>{tier.name.replace(' League', '')}</span>
+                          </div>
+                          <span style={{ fontFamily: 'var(--font-display)', fontSize: 10, fontWeight: 700, color: theme.muted, letterSpacing: 0.3 }}>
+                            Since {new Date(userProfile.createdAt || Date.now()).toLocaleDateString('en-US', { month: 'short', year: 'numeric' })}
+                          </span>
+                        </div>
+                      </div>
                     </div>
-                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '3px 10px 3px 6px', borderRadius: 10, background: `${LEAGUE_TIERS[leagueData.tierIndex].color}18` }}>
-                      <svg width="14" height="14" viewBox="0 0 72 72">
-                        <defs><linearGradient id="prof-shield" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={LEAGUE_TIERS[leagueData.tierIndex].shieldGrad[0]} /><stop offset="100%" stopColor={LEAGUE_TIERS[leagueData.tierIndex].shieldGrad[1]} /></linearGradient></defs>
-                        <path d="M36 4L8 16v20c0 18 12 28 28 32 16-4 28-14 28-32V16z" fill="url(#prof-shield)" />
-                      </svg>
-                      <span style={{ fontFamily: 'var(--font-display)', fontSize: 11, fontWeight: 800, color: LEAGUE_TIERS[leagueData.tierIndex].color }}>{LEAGUE_TIERS[leagueData.tierIndex].name.replace(' League', '')}</span>
+
+                    {/* Completion progress */}
+                    <div style={{ marginBottom: 16 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 6 }}>
+                        <span style={{ fontFamily: 'var(--font-display)', fontSize: 11, fontWeight: 800, color: theme.muted, letterSpacing: 0.5 }}>GAME PROGRESS</span>
+                        <span style={{ fontFamily: 'var(--font-display)', fontSize: 12, fontWeight: 800, color: ARROW_COLOR }}>
+                          {totalCompleted}<span style={{ color: theme.muted }}> / {totalLevels}</span>
+                          <span style={{ color: tier.color, marginLeft: 6 }}>{completionPct}%</span>
+                        </span>
+                      </div>
+                      <div style={{ height: 8, borderRadius: 4, background: theme.progressBg, overflow: 'hidden' }}>
+                        <div style={{ height: '100%', borderRadius: 4, width: `${Math.max(completionPct, 1.5)}%`, background: `linear-gradient(90deg, ${tier.shieldGrad[0]}, ${tier.shieldGrad[1]})`, transition: 'width 0.6s ease' }} />
+                      </div>
+                    </div>
+
+                    {/* Stats grid 3×2 */}
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+                      {profileStats.map((stat, si) => (
+                        <div key={si} style={{
+                          display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4,
+                          padding: '11px 6px', borderRadius: 14,
+                          background: theme.cardBg, border: `1px solid ${theme.cardBorder}`,
+                        }}>
+                          {stat.icon}
+                          <span style={{ fontFamily: 'var(--font-display)', fontSize: 19, fontWeight: 900, color: ARROW_COLOR }}>{stat.value}</span>
+                          <span style={{ fontFamily: 'var(--font-display)', fontSize: 9, fontWeight: 700, color: theme.muted, letterSpacing: 0.5 }}>{stat.label}</span>
+                        </div>
+                      ))}
                     </div>
                   </div>
-                </div>
-
-                {/* Stats grid */}
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
-                  {[
-                    { value: leagueData.score || 0, label: 'Arrows', icon: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#50C878" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg> },
-                    { value: totalCompleted, label: 'Cleared', icon: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#F59E0B" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5C7 4 7 7 7 7"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5C17 4 17 7 17 7"/><rect x="6" y="8" width="12" height="6" rx="1"/></svg> },
-                    { value: perfectCount, label: 'Perfect', icon: <svg width="16" height="16" viewBox="0 0 24 24" fill="#FFD700" stroke="#FFD700" strokeWidth="1.5"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg> },
-                  ].map((stat, si) => (
-                    <div key={si} style={{
-                      display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4,
-                      padding: '10px 6px', borderRadius: 14,
-                      background: theme.cardBg, border: `1px solid ${theme.cardBorder}`,
-                    }}>
-                      {stat.icon}
-                      <span style={{ fontFamily: 'var(--font-display)', fontSize: 20, fontWeight: 900, color: ARROW_COLOR }}>{stat.value}</span>
-                      <span style={{ fontFamily: 'var(--font-display)', fontSize: 9, fontWeight: 700, color: theme.muted, letterSpacing: 0.5 }}>{stat.label}</span>
-                    </div>
-                  ))}
-                </div>
-                <div style={{ marginTop: 12, textAlign: 'center' }}>
-                  <span style={{ fontFamily: 'var(--font-display)', fontSize: 10, fontWeight: 700, color: theme.muted, letterSpacing: 0.5 }}>
-                    Joined {new Date(userProfile.createdAt || Date.now()).toLocaleDateString('en-US', { month: 'short', year: 'numeric' })}
-                  </span>
-                </div>
-              </div>
+                );
+              })()}
 
               {/* Profile Edit Modal */}
               {showProfileModal && (
@@ -2160,6 +2417,45 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
                       width: '100%', padding: '12px 0', borderRadius: 14, border: `1px solid ${theme.cardBorder}`,
                       background: 'transparent', color: theme.muted, fontFamily: 'var(--font-display)', fontSize: 14, fontWeight: 800, cursor: 'pointer',
                     }}>Cancel</button>
+                  </div>
+                </div>
+              )}
+
+              {/* ═══ SEASON HISTORY ═══ */}
+              {seasonHistory.length > 0 && (
+                <div style={{ marginBottom: 24 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14 }}>
+                    <span style={{ fontFamily: 'var(--font-display)', fontSize: 16, fontWeight: 900, color: theme.sectionTitle, letterSpacing: 1 }}>SEASON HISTORY</span>
+                    <div style={{ flex: 1, height: 1, background: theme.divider }} />
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    {seasonHistory.slice(0, 8).map((s, si) => {
+                      const t = LEAGUE_TIERS[s.tierIndex] || LEAGUE_TIERS[0];
+                      const promoted = s.rank <= 5 && s.tierIndex < LEAGUE_TIERS.length - 1;
+                      const demoted = s.rank > 25 && s.tierIndex > 0;
+                      const oc = promoted ? { c: '#50C878', t: 'Promoted' } : demoted ? { c: '#E74C3C', t: 'Demoted' } : { c: theme.muted, t: 'Held' };
+                      return (
+                        <div key={si} style={{
+                          display: 'flex', alignItems: 'center', gap: 12,
+                          padding: '11px 14px', borderRadius: 14,
+                          background: theme.recordCardBg, border: `1px solid ${theme.cardBorder}`,
+                          backdropFilter: 'blur(12px)', WebkitBackdropFilter: 'blur(12px)',
+                        }}>
+                          <svg width="30" height="30" viewBox="0 0 72 72" style={{ flexShrink: 0 }}>
+                            <defs><linearGradient id={`hist-shield-${si}`} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={t.shieldGrad[0]} /><stop offset="100%" stopColor={t.shieldGrad[1]} /></linearGradient></defs>
+                            <path d="M36 4L8 16v20c0 18 12 28 28 32 16-4 28-14 28-32V16z" fill={`url(#hist-shield-${si})`} stroke={t.accent} strokeWidth="2.5" />
+                          </svg>
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ fontFamily: 'var(--font-display)', fontSize: 14, fontWeight: 800, color: ARROW_COLOR }}>{t.name.replace(' League', '')}</div>
+                            <div style={{ fontFamily: 'var(--font-display)', fontSize: 10, fontWeight: 600, color: theme.muted }}>{s.weekId} · {s.score} arrows</div>
+                          </div>
+                          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3 }}>
+                            <span style={{ fontFamily: 'var(--font-display)', fontSize: 15, fontWeight: 900, color: ARROW_COLOR }}>#{s.rank}</span>
+                            <span style={{ fontFamily: 'var(--font-display)', fontSize: 9, fontWeight: 800, color: oc.c, letterSpacing: 0.5 }}>{oc.t}</span>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -2543,6 +2839,76 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
           ) : null}
         </div>
 
+        {/* ── Season Result Modal (promotion / demotion / held) ── */}
+        {seasonResult && (() => {
+          const promoted = seasonResult.promoted;
+          const demoted = seasonResult.demoted;
+          const newTier = LEAGUE_TIERS[leagueData.tierIndex];
+          const oldTier = LEAGUE_TIERS[seasonResult.oldTier] || newTier;
+          const accent = promoted ? '#50C878' : demoted ? '#E74C3C' : newTier.color;
+          const title = promoted ? 'Promoted!' : demoted ? 'Demoted' : 'Season Complete';
+          const message = promoted
+            ? `You finished #${seasonResult.rank} and moved up from ${oldTier.name.replace(' League', '')} to ${newTier.name.replace(' League', '')}!`
+            : demoted
+              ? `You finished #${seasonResult.rank} and dropped to ${newTier.name.replace(' League', '')}. Climb back into the top 5 to return!`
+              : `You finished #${seasonResult.rank} and held your place in ${newTier.name.replace(' League', '')}. A new week has begun!`;
+          return (
+            <div style={{
+              position: 'fixed', inset: 0, zIndex: 120,
+              background: 'rgba(0,0,0,0.6)',
+              backdropFilter: 'blur(16px)', WebkitBackdropFilter: 'blur(16px)',
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+              padding: 24, animation: 'fadeInScreen 0.3s ease-out',
+            }} onClick={dismissSeasonResult}>
+              <div onClick={e => e.stopPropagation()} style={{
+                width: '100%', maxWidth: 340,
+                background: themeName === 'dark' ? 'rgba(20,20,36,0.97)' : 'rgba(255,255,255,0.98)',
+                borderRadius: 24, padding: '32px 24px 24px',
+                display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 16,
+                border: `1px solid ${accent}55`,
+                boxShadow: `0 16px 48px rgba(0,0,0,0.3), 0 0 32px ${accent}30`,
+              }}>
+                {/* Shield with direction badge */}
+                <div style={{ position: 'relative' }}>
+                  <svg width="88" height="88" viewBox="0 0 72 72">
+                    <defs>
+                      <linearGradient id={`season-shield-${newTier.id}`} x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor={newTier.shieldGrad[0]} />
+                        <stop offset="100%" stopColor={newTier.shieldGrad[1]} />
+                      </linearGradient>
+                    </defs>
+                    <path d="M36 4L8 16v20c0 18 12 28 28 32 16-4 28-14 28-32V16z" fill={`url(#season-shield-${newTier.id})`} stroke={newTier.accent} strokeWidth="2" />
+                    <path d="M36 12L14 22v14c0 14 10 22 22 26 12-4 22-12 22-26V22z" fill="rgba(255,255,255,0.15)" />
+                  </svg>
+                  {(promoted || demoted) && (
+                    <div style={{
+                      position: 'absolute', bottom: -2, right: -2,
+                      width: 30, height: 30, borderRadius: 15,
+                      background: accent, display: 'flex', alignItems: 'center', justifyContent: 'center',
+                      border: `3px solid ${themeName === 'dark' ? 'rgba(20,20,36,1)' : '#fff'}`,
+                    }}>
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" style={{ transform: demoted ? 'rotate(180deg)' : 'none' }}><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+                    </div>
+                  )}
+                </div>
+
+                <span style={{ fontFamily: 'var(--font-display)', fontSize: 24, fontWeight: 900, color: accent }}>{title}</span>
+                <span style={{ fontFamily: 'var(--font-display)', fontSize: 15, fontWeight: 800, color: ARROW_COLOR }}>{newTier.name}</span>
+                <span style={{ fontFamily: 'var(--font-body)', fontSize: 14, color: theme.muted, textAlign: 'center', lineHeight: 1.6 }}>
+                  {message}
+                </span>
+
+                <button onClick={dismissSeasonResult} style={{
+                  width: '100%', padding: '13px 0', borderRadius: 14, border: 'none',
+                  background: `linear-gradient(135deg, ${newTier.shieldGrad[0]}, ${newTier.shieldGrad[1]})`,
+                  color: '#fff', fontFamily: 'var(--font-display)', fontSize: 15, fontWeight: 800,
+                  cursor: 'pointer', marginTop: 4,
+                }}>Continue</button>
+              </div>
+            </div>
+          );
+        })()}
+
         {/* ── Bottom Navigation ── */}
         <div style={{
           display: 'flex', padding: '10px 12px 14px',
@@ -2579,7 +2945,7 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
         background: BG_COLOR, color: ARROW_COLOR, gap: 14,
       }}>
         <div style={{ fontSize: 48 }}>💔</div>
-        <div style={{ fontFamily: 'var(--font-display)', fontSize: 22, fontWeight: 900 }}>OUT OF HEARTS</div>
+        <div style={{ fontFamily: 'var(--font-display)', fontSize: 22, fontWeight: 900 }}>Out of Hearts</div>
         <div style={{ fontSize: 13, color: theme.muted, textAlign: 'center', maxWidth: 250, lineHeight: 1.5 }}>
           You ran out of hearts on this level.<br/>Restart to try again!
         </div>
@@ -2588,12 +2954,12 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
           <button onClick={() => { setSelectTab(activeDailyDate ? 'challenges' : 'home'); setActiveDailyDate(null); setPhase('levelSelect'); sounds.tap(); }} style={{
             padding: '12px 28px', background: theme.subtle, border: `1px solid ${theme.divider}`,
             borderRadius: 12, color: theme.muted, fontFamily: 'var(--font-display)', fontSize: 13, fontWeight: 700, cursor: 'pointer',
-          }}>HOME</button>
+          }}>Home</button>
           <button onClick={() => { loadLevel(currentLevelId); sounds.tap(); }} style={{
             padding: '12px 28px', background: ARROW_COLOR, border: 'none', borderRadius: 12,
             color: '#fff', fontFamily: 'var(--font-display)', fontSize: 14, fontWeight: 800, cursor: 'pointer',
             boxShadow: '0 4px 16px rgba(26,26,46,0.3)',
-          }}>RESTART LEVEL</button>
+          }}>Restart Level</button>
         </div>
       </div>
     );
@@ -2604,10 +2970,28 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
 
   // ═══ Playing ═══
   if (!currentLevel) return null;
-  const cs = cellSize;
+  // `cs` (= cellSize) is declared once near renderArrow so the memoized board layer can use it.
   const svgW = currentLevel.gridW * cs;
   const svgH = currentLevel.gridH * cs;
   const margin = Math.max(8, cs * 0.2); // padding so edge dots are visible
+
+  // Tap-hand tutorial target: a central, escapable arrow on level 1. Its board-space center
+  // (so the hand is glued to it through any zoom/pan since it lives inside the SVG).
+  const tapTutTarget = (() => {
+    if (!tapTut || arrows.length === 0) return null;
+    const escapable = arrows.filter(a => escapableIds.has(a.id));
+    const pool = escapable.length ? escapable : arrows;
+    // Prefer one nearest the horizontal center so the hand isn't clipped at an edge.
+    const midX = currentLevel.gridW / 2;
+    const arrow = pool.reduce((best, a) => {
+      const ax = a.points.reduce((s, p) => s + p[0], 0) / a.points.length;
+      const bx = best.points.reduce((s, p) => s + p[0], 0) / best.points.length;
+      return Math.abs(ax - midX) < Math.abs(bx - midX) ? a : best;
+    }, pool[0]);
+    const cx = arrow.points.reduce((s, p) => s + p[0], 0) / arrow.points.length;
+    const cy = arrow.points.reduce((s, p) => s + p[1], 0) / arrow.points.length;
+    return { x: cx * cs, y: cy * cs };
+  })();
 
   return (
     <div ref={containerRef} style={{
@@ -2619,7 +3003,7 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
       {/* Top HUD */}
       <div style={{
         display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-        padding: '8px 14px', flexShrink: 0,
+        padding: 'calc(8px + env(safe-area-inset-top)) 14px 8px', flexShrink: 0,
       }}>
         {/* Left: Back + Restart */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -2723,7 +3107,11 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
         <div style={{
           transform: `scale(${zoom}) translate(${panOffset.x / zoom}px, ${panOffset.y / zoom}px)`,
           transformOrigin: 'center center',
-          transition: pinchRef.current?.active ? 'none' : 'transform 0.6s cubic-bezier(0.4, 0, 0.2, 1)',
+          // No transition while a finger is actively pinching/panning (must track the finger
+          // 1:1); otherwise tween the transform on the compositor for a smooth programmatic zoom.
+          transition: (pinchRef.current?.active || panRef.current?.active)
+            ? 'none'
+            : `transform ${zoomDurMs}ms cubic-bezier(0.16, 1, 0.3, 1)`,
           willChange: 'transform',
         }}>
           <svg
@@ -2741,47 +3129,8 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
                 <stop offset="100%" stopColor={ARROW_COLOR} stopOpacity="0" />
               </radialGradient>
             </defs>
-            {/* Grid dots — hidden under arrows, appear instantly on removal */}
-            {[...occupiedDots].map(key => {
-              if (currentArrowCells.has(key)) return null;
-              const [x, y] = key.split(',').map(Number);
-              return (
-                <circle key={`dot-${x}-${y}`} cx={x * cs} cy={y * cs}
-                  r={Math.max(2.5, cs * 0.045)}
-                  fill={theme.dotColor} />
-              );
-            })}
-            {/* Arrows */}
-            {arrows.map(arrow => renderArrow(arrow))}
-            {/* Arrow path guide lines — rendered ON TOP of arrows */}
-            {showGrid && arrows.map(arrow => {
-              const tip = arrow.points[arrow.points.length - 1];
-              const prev = arrow.points[arrow.points.length - 2];
-              const dx = Math.sign(tip[0] - prev[0]);
-              const dy = Math.sign(tip[1] - prev[1]);
-              // Escape line from tip to edge
-              let ex = tip[0], ey = tip[1];
-              if (dx > 0) ex = currentLevel.gridW - 1;
-              else if (dx < 0) ex = 0;
-              if (dy > 0) ey = currentLevel.gridH - 1;
-              else if (dy < 0) ey = 0;
-              return (
-                <g key={`guide-${arrow.id}`}>
-                  {/* Escape direction line */}
-                  <line
-                    x1={tip[0] * cs} y1={tip[1] * cs}
-                    x2={ex * cs} y2={ey * cs}
-                    stroke="#7B5EF7" strokeWidth={1.5}
-                    strokeOpacity={0.35} strokeDasharray="4 3"
-                    strokeLinecap="round" />
-                  {/* Arrow path outline */}
-                  <polyline
-                    points={arrow.points.map(([x, y]) => `${x * cs},${y * cs}`).join(' ')}
-                    fill="none" stroke="#7B5EF7" strokeWidth={1.5}
-                    strokeOpacity={0.2} strokeLinejoin="round" strokeLinecap="round" />
-                </g>
-              );
-            })}
+            {/* Memoized board layer (dots + arrows + guides) — does NOT re-render on zoom/pan */}
+            {boardLayer}
             {/* Soft touch ripples */}
             {ripples.map(r => (
               <circle key={r.id} cx={r.x} cy={r.y} r={cs * 0.8}
@@ -2791,8 +3140,38 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
                   pointerEvents: 'none',
                 }} />
             ))}
+            {/* Tap-hand tutorial (level 1): points at one escapable arrow with a tapping loop */}
+            {tapTut && tapTutTarget && (
+              <g style={{ pointerEvents: 'none' }}>
+                {/* pulsing touch ring at the arrow */}
+                <circle cx={tapTutTarget.x} cy={tapTutTarget.y} r={cs * 0.9}
+                  fill="none" stroke={ARROW_COLOR} strokeWidth={Math.max(2, cs * 0.06)} opacity={0.5}
+                  style={{ animation: 'tutTapRing 1.4s ease-out infinite', transformOrigin: `${tapTutTarget.x}px ${tapTutTarget.y}px` }} />
+                {/* the hand, lifting back along the finger axis then tapping the arrow */}
+                <g style={{ animation: 'tutTapBob 1.4s ease-in-out infinite', '--bobx': `${cs * 0.26}px`, '--boby': `${cs * 0.3}px` }}>
+                  <TapHand x={tapTutTarget.x} y={tapTutTarget.y} cs={cs} />
+                </g>
+              </g>
+            )}
           </svg>
         </div>
+
+        {/* Pinch-to-zoom tutorial — two cartoon hands spreading apart (shown once) */}
+        {zoomTut && (
+          <div style={{
+            position: 'absolute', inset: 0, zIndex: 25, pointerEvents: 'none',
+            display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
+            animation: 'tutFadeIn 0.45s ease-out',
+          }}>
+            <PinchHands />
+            <div style={{
+              marginTop: 10, padding: '9px 18px', borderRadius: 20,
+              background: 'rgba(75,108,247,0.94)', color: '#fff',
+              fontFamily: 'var(--font-display)', fontSize: 13, fontWeight: 700, letterSpacing: 0.5,
+              boxShadow: '0 4px 18px rgba(0,0,0,0.32)', whiteSpace: 'nowrap',
+            }}>Pinch to zoom · drag to explore</div>
+          </div>
+        )}
       </div>
 
       {/* Win celebration overlay — text only */}
@@ -3073,6 +3452,29 @@ export default function ArrowPuzzle({ mode, difficulty, onGameEnd }) {
           0% { transform: scale(0.5); opacity: 0.6; }
           50% { transform: scale(1.5); opacity: 0.3; }
           100% { transform: scale(2.5); opacity: 0; }
+        }
+        @keyframes tutTapBob {
+          0%, 100% { transform: translate(0, 0); }
+          42% { transform: translate(var(--bobx, 8px), var(--boby, 10px)); }
+          58% { transform: translate(var(--bobx, 8px), var(--boby, 10px)); }
+        }
+        @keyframes tutTapRing {
+          0% { transform: scale(0.55); opacity: 0; }
+          35% { opacity: 0.6; }
+          100% { transform: scale(1.35); opacity: 0; }
+        }
+        /* Two hands pinching: start together near centre, spread apart along the diagonal, repeat */
+        @keyframes tutPinchHandA {
+          0%, 100% { transform: translate(7px, -7px); }
+          50% { transform: translate(-13px, 13px); }
+        }
+        @keyframes tutPinchHandB {
+          0%, 100% { transform: translate(-7px, 7px); }
+          50% { transform: translate(13px, -13px); }
+        }
+        @keyframes tutFadeIn {
+          from { opacity: 0; transform: scale(0.92); }
+          to { opacity: 1; transform: scale(1); }
         }
         input[type='range']::-webkit-slider-thumb {
           -webkit-appearance: none;

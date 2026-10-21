@@ -113,6 +113,19 @@ export const GAMES = [
     live: { android: false, ios: false },
   },
   {
+    key: 'littlerescue',
+    name: 'Little Rescue',
+    dir: 'little-rescue',                  // forked from wormmaze on 2026-09; every identity below was re-keyed
+    bundle: { android: 'com.alb.littlerescue', ios: 'com.alb.littlerescue' },   // capacitor.config.json + GoogleService-Info.plist
+    // The live project is little-rescue-dd5f1 (.firebaserc, both Firebase app configs, functions). The
+    // first project, `little-rescue` (number 170549989683, 2026-09-22), was retired — don't point at it.
+    firebaseProject: 'little-rescue-dd5f1',
+    bqDataset: 'analytics_556595551',      // GA4 property 556595551 of little-rescue-dd5f1 (functions/index.js BQ_DATASET)
+    adminSlug: 'littlerescue',
+    rcPrefix: 'littlerescue',              // IAP ids: littlerescue_remove_ads, littlerescue_coins_*
+    live: { android: false, ios: false },
+  },
+  {
     key: 'vikidoku',
     name: "Vikidoku",
     // EXTERNAL: Vikidoku is NOT built from this studio's Arrow web shell. It is its own shipping
@@ -164,6 +177,17 @@ export const GAMES = [
     live: { android: false, ios: false },
   },
   {
+    key: 'ringrescue',
+    name: "Rescue Rings",
+    dir: 'ring-rescue',
+    bundle: { android: 'com.nar.rescuering', ios: 'com.nar.rescuering' },   // Narcade, App Store "Rescue Rings" 6823538153
+    firebaseProject: 'rescue-rings',
+    bqDataset: '',
+    adminSlug: 'ringrescue',
+    rcPrefix: 'ringrescue',
+    live: { android: false, ios: false },
+  },
+  {
     key: 'fusecity',
     name: "Fuse City",
     dir: 'fusecity',                       // scaffolded from ringrescue 2026-10-21; game = the prototype (scripts/sync-prototype.mjs)
@@ -173,6 +197,52 @@ export const GAMES = [
     bqDataset: '',
     adminSlug: 'fusecity',
     rcPrefix: 'fusecity',
+    live: { android: false, ios: false },
+  },
+  {
+    key: 'linefill',
+    name: "Line Fill",
+    dir: 'linefill',
+    bundle: { android: 'com.nar.linefill', ios: 'com.nar.linefill' },
+    firebaseProject: 'line-fill-e6b59',      // project number 903362830943
+    bqDataset: '',
+    adminSlug: 'linefill',
+    rcPrefix: 'linefill',
+    live: { android: false, ios: false },
+  },
+  {
+    key: 'minigolfjourney',
+    name: "Mini Golf Journey",
+    dir: 'minigolfjourney',
+    bundle: { android: 'com.nar.minigolf', ios: 'com.nar.minigolf' },
+    firebaseProject: 'mini-golf-journey-4722b',
+    iosAppId: '6827017186',
+    bqDataset: '',
+    adminSlug: 'minigolfjourney',
+    rcPrefix: 'minigolfjourney',
+    live: { android: false, ios: false },
+  },
+  {
+    key: 'popaway',
+    name: "Pop Away",
+    dir: 'popaway',
+    bundle: { android: 'com.alb.popaway', ios: 'com.alb.popaway' },
+    firebaseProject: 'pop-away---balloon-jam',
+    iosAppId: '6827020773',
+    bqDataset: '',
+    adminSlug: 'popaway',
+    rcPrefix: 'popaway',
+    live: { android: false, ios: false },
+  },
+  {
+    key: 'catcut',
+    name: "Cat Cut",
+    dir: 'catcut',
+    bundle: { android: 'com.nar.catcut', ios: 'com.nar.catcut' },
+    firebaseProject: 'cat-cut---slice-match',
+    bqDataset: '',
+    adminSlug: 'catcut',
+    rcPrefix: 'catcut',
     live: { android: false, ios: false },
   },
 ];

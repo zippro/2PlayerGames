@@ -104,6 +104,19 @@ body {
   border-radius: 4px;
 }
 
+/* --- Keyboard focus (a11y) --- */
+/* Visible ring for keyboard/AT users only; pointer interactions keep the clean look. The outline
+   follows each element's border-radius, so it reads correctly on round and pill buttons too. */
+:focus-visible {
+  outline: 3px solid var(--accent-blue);
+  outline-offset: 2px;
+}
+button:focus:not(:focus-visible),
+a:focus:not(:focus-visible),
+[role="button"]:focus:not(:focus-visible) {
+  outline: none;
+}
+
 /* --- App Container --- */
 .app-container {
   max-width: 480px;
@@ -112,6 +125,10 @@ body {
   position: relative;
   display: flex;
   flex-direction: column;
+  /* Keep content out from under notches/rounded corners in landscape & standalone PWA mode
+     (insets are 0 in normal portrait, so this is a no-op there). */
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
 }
 
 /* --- Header --- */
@@ -223,7 +240,7 @@ body {
   grid-template-columns: repeat(2, 1fr);
   gap: var(--space-md);
   padding: 0 var(--space-md);
-  padding-bottom: 80px;
+  padding-bottom: calc(80px + env(safe-area-inset-bottom));
   flex: 1;
   overflow-y: auto;
   align-content: start;
@@ -241,9 +258,16 @@ body {
   will-change: transform;
 }
 
-.game-card:hover {
-  transform: translateY(-4px) scale(1.02);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45), 0 4px 12px rgba(0, 0, 0, 0.25);
+/* Hover lift only on devices that truly hover — otherwise the transform "sticks" after a
+   tap on touchscreens (the card stays lifted until you tap elsewhere). */
+@media (hover: hover) and (pointer: fine) {
+  .game-card:hover {
+    transform: translateY(-4px) scale(1.02);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45), 0 4px 12px rgba(0, 0, 0, 0.25);
+  }
+  .game-card:hover .game-card-image img {
+    transform: scale(1.08);
+  }
 }
 
 .game-card:active {
@@ -259,10 +283,6 @@ body {
 
 .game-card-image img {
   transition: transform 400ms ease;
-}
-
-.game-card:hover .game-card-image img {
-  transform: scale(1.08);
 }
 
 .game-card-overlay {
@@ -326,6 +346,7 @@ body {
   justify-content: space-between;
   background: var(--bg-card);
   padding: var(--space-sm) var(--space-md);
+  padding-bottom: calc(var(--space-sm) + env(safe-area-inset-bottom));
   z-index: 100;
   box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.3);
 }
@@ -880,6 +901,58 @@ body {
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
+/* Arrow-style level transition: old level flies away, new level swoops in */
+@keyframes slideOutRight {
+  0% {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+  40% {
+    opacity: 0.8;
+    transform: translateX(30px) scale(0.95);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(120px) scale(0.7);
+  }
+}
+
+@keyframes slideInFromLeft {
+  0% {
+    opacity: 0;
+    transform: translateX(-120px) scale(0.7);
+  }
+  60% {
+    opacity: 1;
+    transform: translateX(8px) scale(1.04);
+  }
+  80% {
+    transform: translateX(-3px) scale(1.01);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+/* Arrow shake on blocked tap */
+@keyframes arrowShake {
+  0%, 100% { transform: translateX(0); }
+  15% { transform: translateX(-6px) rotate(-2deg); }
+  30% { transform: translateX(5px) rotate(1.5deg); }
+  45% { transform: translateX(-4px) rotate(-1deg); }
+  60% { transform: translateX(3px) rotate(0.5deg); }
+  75% { transform: translateX(-2px); }
+  90% { transform: translateX(1px); }
+}
+
+/* Smoke puff on arrow extraction */
+@keyframes smokePuff {
+  0% { opacity: 0.6; transform: scale(0.5); }
+  50% { opacity: 0.3; transform: scale(1.5); }
+  100% { opacity: 0; transform: scale(2.5); }
+}
+
 .game-card {
   animation: cardEnter 500ms cubic-bezier(0.34, 1.56, 0.64, 1) backwards;
 }
@@ -916,4 +989,42 @@ body {
   clip: rect(0, 0, 0, 0);
   white-space: nowrap;
   border: 0;
+}
+
+/* --- Reduced motion (a11y) --- */
+/* Honor the OS "reduce motion" setting: collapse decorative CSS animations and transitions to
+   near-instant. The puzzle's core animations (arrow draw-in, fly-off, blocked lunge) are driven in
+   JS via requestAnimationFrame, so gameplay still reads clearly — this only calms the cosmetic
+   motion (confetti, card pulses, slide-ins, hover lifts) that can trigger vestibular discomfort. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* --- JigSort animations --- */
+/* ── JigArts motion — smooth, minimal (ease-out, short, restrained) ── */
+@keyframes jsFadeIn   { from { opacity: 0; } to { opacity: 1; } }
+@keyframes jsSpark    { 0% { transform: scale(0.4) rotate(0deg); opacity: 0; } 40% { transform: scale(1.05) rotate(25deg); opacity: 0.9; } 100% { transform: scale(0.5) rotate(60deg); opacity: 0; } }
+@keyframes jsPop      { from { transform: scale(0.96); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+@keyframes jsStar     { 0%, 100% { transform: translate(-50%, -50%) scale(0.25); opacity: 0; } 50% { transform: translate(-50%, -50%) scale(1); opacity: 0.95; } }
+@keyframes jsRise     { from { transform: translateY(10px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+@keyframes jsPolaroid { from { transform: scale(0.92) translateY(8px); opacity: 0; } to { transform: scale(1) translateY(0); opacity: 1; } }
+@keyframes jsGlow     { 0%, 100% { filter: drop-shadow(0 0 8px rgba(255, 200, 60, 0.5)); } 50% { filter: drop-shadow(0 0 15px rgba(255, 200, 60, 0.85)); } }
+@keyframes jsScrimIn  { from { opacity: 0; } to { opacity: 1; } }
+@keyframes jsScrimOut { from { opacity: 1; } to { opacity: 0; } }
+@keyframes jsPanelIn  { from { transform: translateX(100%); } to { transform: translateX(0); } }
+@keyframes jsPanelOut { from { transform: translateX(0); } to { transform: translateX(100%); } }
+
+/* subtle press feedback for any interactive control */
+.js-tap { transition: transform .12s cubic-bezier(.22,1,.36,1), background-color .15s ease, filter .15s ease, box-shadow .15s ease; -webkit-tap-highlight-color: transparent; }
+.js-tap:active { transform: scale(.96); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }
 }

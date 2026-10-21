@@ -1,4 +1,5 @@
 import './globals.css';
+import Script from 'next/script';
 import { TournamentProvider } from '@/lib/tournament';
 
 export const metadata = {
@@ -14,6 +15,9 @@ export const viewport = {
   maximumScale: 1,
   userScalable: false,
   themeColor: '#3d4f5f',
+  // Extend under the notch/home-indicator so env(safe-area-inset-*) reports real values, then pad
+  // for them in CSS (see .app-container / .tournament-bar / .game-grid in globals.css).
+  viewportFit: 'cover',
 };
 
 export default function RootLayout({ children }) {
@@ -26,7 +30,7 @@ export default function RootLayout({ children }) {
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
       </head>
       <body>
-        <script src="/ignis.js?v=8" defer />
+        <Script src="/ignis.js?v=8" strategy="afterInteractive" />
         <TournamentProvider>
           <div className="app-container">
             {children}

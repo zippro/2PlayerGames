@@ -605,6 +605,61 @@ brushes", a conversion added after a complaint:
 `check-runway.mjs` reports the book beside the shop and the sink, and **fails** if the book ever
 finishes before the shop does: the elite layer must not be the easy one.
 
+### 8.14 Gem packs — the line the storefront refused and this document always allowed
+
+§8.1's table has said **Gems · buyable: yes** since the first draft. No product ever sold one, and
+the Store tab printed *"Coins and gems are not for sale here, and never will be"* — not a stricter
+reading of §8.7 but a contradiction of it, and it removed the line this genre earns most of its
+money on. Naavik's post-mortem of the nearest competitor puts unlocking materials at **over half of
+non-subscription IAP revenue**.
+
+| | gems | price | in coins | share of the shop |
+|---|---|---|---|---|
+| A handful | 60 | $1.99 | 2,400 | 3% |
+| A pocket | 170 | $4.99 | 6,800 | 8% |
+| A drawer | 380 | $9.99 | 15,200 | 18% |
+
+**Coins are still not sold.** A coin pack would be a second door with its own rate to keep in step
+with `exchange.js`; gems already have one door and it carries three locks — a published rate
+(40 coins a gem), coins-first spending, and nothing `forSale: false` reachable at any balance. A
+gem pack therefore shortens a wait and cannot buy a piece a free player is locked out of, a Paint
+Brush, or a point of score.
+
+**The ceiling is a FRACTION, not a price.** The largest pack stays under a fifth of the catalogue
+at full price. An 800-gem tier was drafted and dropped: it buys 37% of everything in one tap, and a
+shelf a third of which arrived in a single purchase is not a shelf anybody earned. As content
+lands the same fraction allows a larger top tier — `npm run plan:runway` is where that is read, and
+`check-gempacks.mjs` fails the build if any tier crosses it.
+
+### 8.15 The Designer Quest — three things today
+
+Three tasks a morning, seeded off the local date so everyone gets the same three. Every one is
+something the player was going to do anyway — finish a room, train the eye, vote, add a piece — and
+the screen only notices that they did it. The **set** pays the gems (5) and the parts pay coins, so
+three are worth more than the sum. Fourteen tasks in the pool, never two measuring the same thing
+on one day, and `dailyStats.js` is the per-day ledger they read. No task can be completed by
+paying, and none pays an item or a Paint Brush.
+
+### 8.16 The designer ladder — an endless offer that only climbs
+
+Four rungs a season, the first **free**. Each rung unlocks the next and the next is a better rate:
+10 free → 70 at $1.99 → 190 at $4.99 → 300 at $6.99, which is 22% more gems a pound at the top than
+at the bottom. Rungs must be taken in order — a rung that can be bought out of turn makes the
+climbing value a menu where everybody takes the best row. It resets monthly with the pass, so a
+returning player is met with a gift rather than an invoice.
+
+### 8.17 Today's shelf — a discount, not a giveaway
+
+Three coin-priced pieces at 25% off, the same three for everyone, until midnight. **The pick
+depends on the date alone.** The first cut excluded what the player already owned, which sounds
+like it avoids a dead row and instead makes the shelf move under them — buy the rug and a fourth
+piece slides into its place. Owned rows stay and say Owned; a player who owns all three sees a dull
+shelf, which is the honest signal that the shop has nothing left for them.
+
+It is a discount because §8.5's runway is this game's tightest number: handing out a piece a day
+shortens it, while a discount shortens the wait for three specific pieces and leaves the curve
+alone. Live-ops can retune the depth but not past 60% — a giveaway is refused at the edge.
+
 ### 8.10 Portfolio, Inventory, followers and the Daily Top Designers board
 
 **Portfolio.** Every finished room, best first — it is the wall you show people, and a

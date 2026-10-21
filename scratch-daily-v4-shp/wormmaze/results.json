@@ -1,0 +1,502 @@
+[
+ {
+  "date": "2026-09-06",
+  "game": "wormmaze",
+  "score": 0.05,
+  "esc": 0.19941442993819838,
+  "fill": 0.987460815047022,
+  "hole": 1,
+  "shape": "cross",
+  "tier": "Kabus"
+ },
+ {
+  "date": "2026-09-09",
+  "game": "wormmaze",
+  "score": 1.5997742861336757,
+  "esc": 0.21099774286133677,
+  "fill": 0.9616883116883117,
+  "hole": 10,
+  "shape": "ellipse",
+  "tier": "Kabus"
+ },
+ {
+  "date": "2026-09-11",
+  "game": "wormmaze",
+  "score": 1.2989466747465983,
+  "esc": 0.272489466747466,
+  "fill": 0.9771505376344086,
+  "hole": 1,
+  "shape": "diamond",
+  "tier": "Medium"
+ },
+ {
+  "date": "2026-09-13",
+  "game": "wormmaze",
+  "score": 0.05,
+  "esc": 0.23463708096041747,
+  "fill": 0.9808394160583942,
+  "hole": 1,
+  "shape": "heart",
+  "tier": "Hard"
+ },
+ {
+  "date": "2026-09-16",
+  "game": "wormmaze",
+  "score": 0.05,
+  "esc": 0.23878429040588117,
+  "fill": 0.9844262295081967,
+  "hole": 1,
+  "shape": "hexagon",
+  "tier": "Hard"
+ },
+ {
+  "date": "2026-09-18",
+  "game": "wormmaze",
+  "score": 0.05,
+  "esc": 0.21092487914126448,
+  "fill": 0.9811320754716981,
+  "hole": 1,
+  "shape": "octagon",
+  "tier": "Very Hard"
+ },
+ {
+  "date": "2026-09-20",
+  "game": "wormmaze",
+  "score": 0.05,
+  "esc": 0.19698543816906935,
+  "fill": 0.9882445141065831,
+  "hole": 1,
+  "shape": "cross",
+  "tier": "Kabus"
+ },
+ {
+  "date": "2026-09-23",
+  "game": "wormmaze",
+  "score": 0.15000000000000002,
+  "esc": 0.1899803648969416,
+  "fill": 0.9759740259740259,
+  "hole": 3,
+  "shape": "ellipse",
+  "tier": "Kabus"
+ },
+ {
+  "date": "2026-09-25",
+  "game": "wormmaze",
+  "score": 0.05,
+  "esc": 0.25805037109659645,
+  "fill": 0.9879032258064516,
+  "hole": 1,
+  "shape": "diamond",
+  "tier": "Medium"
+ },
+ {
+  "date": "2026-09-27",
+  "game": "wormmaze",
+  "score": 0.05,
+  "esc": 0.23953567946803578,
+  "fill": 0.9835766423357665,
+  "hole": 1,
+  "shape": "heart",
+  "tier": "Hard"
+ },
+ {
+  "date": "2026-09-30",
+  "game": "wormmaze",
+  "score": 0.1,
+  "esc": 0.23865316466920813,
+  "fill": 0.9745901639344262,
+  "hole": 2,
+  "shape": "hexagon",
+  "tier": "Hard"
+ },
+ {
+  "date": "2026-10-02",
+  "game": "wormmaze",
+  "score": 1.9206979166375868,
+  "esc": 0.23670697916637587,
+  "fill": 0.9649595687331537,
+  "hole": 5,
+  "shape": "octagon",
+  "tier": "Very Hard"
+ },
+ {
+  "date": "2026-10-04",
+  "game": "wormmaze",
+  "score": 2.2951518915188482,
+  "esc": 0.2224515189151885,
+  "fill": 0.9905956112852664,
+  "hole": 1,
+  "shape": "cross",
+  "tier": "Kabus"
+ },
+ {
+  "date": "2026-10-07",
+  "game": "wormmaze",
+  "score": 0.1,
+  "esc": 0.1872305844875332,
+  "fill": 0.9720779220779221,
+  "hole": 2,
+  "shape": "ellipse",
+  "tier": "Kabus"
+ },
+ {
+  "date": "2026-10-09",
+  "game": "wormmaze",
+  "score": 0.05,
+  "esc": 0.2523945710677899,
+  "fill": 0.9865591397849462,
+  "hole": 1,
+  "shape": "diamond",
+  "tier": "Medium"
+ },
+ {
+  "date": "2026-10-11",
+  "game": "wormmaze",
+  "score": 0.05,
+  "esc": 0.22769818889961063,
+  "fill": 0.9799270072992701,
+  "hole": 1,
+  "shape": "heart",
+  "tier": "Hard"
+ },
+ {
+  "date": "2026-10-14",
+  "game": "wormmaze",
+  "score": 0.05,
+  "esc": 0.22940163008698433,
+  "fill": 0.9868852459016394,
+  "hole": 1,
+  "shape": "hexagon",
+  "tier": "Hard"
+ },
+ {
+  "date": "2026-10-16",
+  "game": "wormmaze",
+  "score": 0.05,
+  "esc": 0.21730788789305341,
+  "fill": 0.9838274932614556,
+  "hole": 1,
+  "shape": "octagon",
+  "tier": "Very Hard"
+ },
+ {
+  "date": "2026-10-18",
+  "game": "wormmaze",
+  "score": 0.2,
+  "esc": 0.1936592297154677,
+  "fill": 0.9780564263322884,
+  "hole": 4,
+  "shape": "cross",
+  "tier": "Kabus"
+ },
+ {
+  "date": "2026-10-21",
+  "game": "wormmaze",
+  "score": 0.30000000000000004,
+  "esc": 0.19890576202759083,
+  "fill": 0.9623376623376624,
+  "hole": 6,
+  "shape": "ellipse",
+  "tier": "Kabus"
+ },
+ {
+  "date": "2026-10-23",
+  "game": "wormmaze",
+  "score": 0.05,
+  "esc": 0.25574780878233455,
+  "fill": 0.9879032258064516,
+  "hole": 1,
+  "shape": "diamond",
+  "tier": "Medium"
+ },
+ {
+  "date": "2026-10-25",
+  "game": "wormmaze",
+  "score": 0.05,
+  "esc": 0.23963335604182834,
+  "fill": 0.9762773722627737,
+  "hole": 1,
+  "shape": "heart",
+  "tier": "Hard"
+ },
+ {
+  "date": "2026-10-28",
+  "game": "wormmaze",
+  "score": 0.1,
+  "esc": 0.2399990499853747,
+  "fill": 0.9819672131147541,
+  "hole": 2,
+  "shape": "hexagon",
+  "tier": "Hard"
+ },
+ {
+  "date": "2026-10-30",
+  "game": "wormmaze",
+  "score": 0.1,
+  "esc": 0.21939982248807244,
+  "fill": 0.9831536388140162,
+  "hole": 2,
+  "shape": "octagon",
+  "tier": "Very Hard"
+ },
+ {
+  "date": "2026-11-01",
+  "game": "wormmaze",
+  "score": 1.5159792521252269,
+  "esc": 0.21415979252125228,
+  "fill": 0.9725705329153606,
+  "hole": 2,
+  "shape": "cross",
+  "tier": "Kabus"
+ },
+ {
+  "date": "2026-11-04",
+  "game": "wormmaze",
+  "score": 0.05,
+  "esc": 0.1947144371335426,
+  "fill": 0.9850649350649351,
+  "hole": 1,
+  "shape": "ellipse",
+  "tier": "Kabus"
+ },
+ {
+  "date": "2026-11-06",
+  "game": "wormmaze",
+  "score": 0.05,
+  "esc": 0.25217028325463076,
+  "fill": 0.9811827956989247,
+  "hole": 1,
+  "shape": "diamond",
+  "tier": "Medium"
+ },
+ {
+  "date": "2026-11-08",
+  "game": "wormmaze",
+  "score": 0.05,
+  "esc": 0.2345505881866183,
+  "fill": 0.9863138686131386,
+  "hole": 1,
+  "shape": "heart",
+  "tier": "Hard"
+ },
+ {
+  "date": "2026-11-11",
+  "game": "wormmaze",
+  "score": 0.05,
+  "esc": 0.234418058925252,
+  "fill": 0.989344262295082,
+  "hole": 1,
+  "shape": "hexagon",
+  "tier": "Hard"
+ },
+ {
+  "date": "2026-11-13",
+  "game": "wormmaze",
+  "score": 0.05,
+  "esc": 0.2187315431374126,
+  "fill": 0.9871967654986523,
+  "hole": 1,
+  "shape": "octagon",
+  "tier": "Very Hard"
+ },
+ {
+  "date": "2026-11-15",
+  "game": "wormmaze",
+  "score": 0.36221879977081084,
+  "esc": 0.20212218799770812,
+  "fill": 0.9811912225705329,
+  "hole": 3,
+  "shape": "cross",
+  "tier": "Kabus"
+ },
+ {
+  "date": "2026-11-18",
+  "game": "wormmaze",
+  "score": 0.42556845057191417,
+  "esc": 0.20325568450571915,
+  "fill": 0.9811688311688311,
+  "hole": 2,
+  "shape": "ellipse",
+  "tier": "Kabus"
+ },
+ {
+  "date": "2026-11-20",
+  "game": "wormmaze",
+  "score": 0.05,
+  "esc": 0.256658620137402,
+  "fill": 0.9865591397849462,
+  "hole": 1,
+  "shape": "diamond",
+  "tier": "Medium"
+ },
+ {
+  "date": "2026-11-22",
+  "game": "wormmaze",
+  "score": 0.05,
+  "esc": 0.2382089021112948,
+  "fill": 0.9817518248175182,
+  "hole": 1,
+  "shape": "heart",
+  "tier": "Hard"
+ },
+ {
+  "date": "2026-11-25",
+  "game": "wormmaze",
+  "score": 0.05,
+  "esc": 0.2376343134154477,
+  "fill": 0.9729508196721312,
+  "hole": 1,
+  "shape": "hexagon",
+  "tier": "Hard"
+ },
+ {
+  "date": "2026-11-27",
+  "game": "wormmaze",
+  "score": 0.05,
+  "esc": 0.21137584523731037,
+  "fill": 0.9831536388140162,
+  "hole": 1,
+  "shape": "octagon",
+  "tier": "Very Hard"
+ },
+ {
+  "date": "2026-11-29",
+  "game": "wormmaze",
+  "score": 0.05,
+  "esc": 0.199305094729609,
+  "fill": 0.9804075235109718,
+  "hole": 1,
+  "shape": "cross",
+  "tier": "Kabus"
+ },
+ {
+  "date": "2026-12-02",
+  "game": "wormmaze",
+  "score": 0.05,
+  "esc": 0.19844888479976583,
+  "fill": 0.9857142857142858,
+  "hole": 1,
+  "shape": "ellipse",
+  "tier": "Kabus"
+ },
+ {
+  "date": "2026-12-04",
+  "game": "wormmaze",
+  "score": 0.05,
+  "esc": 0.25041186497390744,
+  "fill": 0.9771505376344086,
+  "hole": 1,
+  "shape": "diamond",
+  "tier": "Medium"
+ },
+ {
+  "date": "2026-12-06",
+  "game": "wormmaze",
+  "score": 0.05,
+  "esc": 0.23436953701083785,
+  "fill": 0.9826642335766423,
+  "hole": 1,
+  "shape": "heart",
+  "tier": "Hard"
+ },
+ {
+  "date": "2026-12-09",
+  "game": "wormmaze",
+  "score": 0.05,
+  "esc": 0.23549105026800207,
+  "fill": 0.9819672131147541,
+  "hole": 1,
+  "shape": "hexagon",
+  "tier": "Hard"
+ },
+ {
+  "date": "2026-12-11",
+  "game": "wormmaze",
+  "score": 0.05,
+  "esc": 0.21846188925147264,
+  "fill": 0.9845013477088949,
+  "hole": 1,
+  "shape": "octagon",
+  "tier": "Very Hard"
+ },
+ {
+  "date": "2026-12-13",
+  "game": "wormmaze",
+  "score": 0.05,
+  "esc": 0.19444558544242482,
+  "fill": 0.9890282131661442,
+  "hole": 1,
+  "shape": "cross",
+  "tier": "Kabus"
+ },
+ {
+  "date": "2026-12-16",
+  "game": "wormmaze",
+  "score": 0.5,
+  "esc": 0.19870077582821627,
+  "fill": 0.9720779220779221,
+  "hole": 10,
+  "shape": "ellipse",
+  "tier": "Kabus"
+ },
+ {
+  "date": "2026-12-18",
+  "game": "wormmaze",
+  "score": 0.2997268315350909,
+  "esc": 0.2624972683153509,
+  "fill": 0.9865591397849462,
+  "hole": 1,
+  "shape": "diamond",
+  "tier": "Medium"
+ },
+ {
+  "date": "2026-12-20",
+  "game": "wormmaze",
+  "score": 0.05,
+  "esc": 0.23793368713939156,
+  "fill": 0.9808394160583942,
+  "hole": 1,
+  "shape": "heart",
+  "tier": "Hard"
+ },
+ {
+  "date": "2026-12-23",
+  "game": "wormmaze",
+  "score": 0.1,
+  "esc": 0.23805552468907573,
+  "fill": 0.989344262295082,
+  "hole": 2,
+  "shape": "hexagon",
+  "tier": "Hard"
+ },
+ {
+  "date": "2026-12-25",
+  "game": "wormmaze",
+  "score": 0.05,
+  "esc": 0.21944897145307782,
+  "fill": 0.9858490566037735,
+  "hole": 1,
+  "shape": "octagon",
+  "tier": "Very Hard"
+ },
+ {
+  "date": "2026-12-27",
+  "game": "wormmaze",
+  "score": 0.05,
+  "esc": 0.1993390318626699,
+  "fill": 0.9827586206896551,
+  "hole": 1,
+  "shape": "cross",
+  "tier": "Kabus"
+ },
+ {
+  "date": "2026-12-30",
+  "game": "wormmaze",
+  "score": 0.3272033105265858,
+  "esc": 0.20177203310526587,
+  "fill": 0.9694805194805195,
+  "hole": 3,
+  "shape": "ellipse",
+  "tier": "Kabus"
+ }
+]

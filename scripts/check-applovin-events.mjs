@@ -19,7 +19,7 @@ import { existsSync } from 'fs';
 import { join } from 'path';
 import { homedir } from 'os';
 
-const GAMES = ['arrow-sort-out', 'takemeout', 'wormmaze', 'jigsort', 'jigdrop', 'jigcube', 'atelier'];
+const GAMES = ['arrow-sort-out', 'takemeout', 'wormmaze', 'jigsort', 'jigdrop', 'jigcube', 'atelier', 'arrowcube'];
 let failures = 0, checked = 0;
 
 for (const game of GAMES) {
