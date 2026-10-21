@@ -208,4 +208,27 @@ export const FIXES = [
     mustContain: 'capacitor-firebase-app',
     why: "Capacitor 8 is SPM-based, and SwiftPM derives a LOCAL package's identity from its folder's last path component -- so node_modules/@capacitor/app and node_modules/@capacitor-firebase/app both resolve to the identity 'app' and `xcodebuild` aborts before compiling anything: \"Conflicting identity for app\". `cap sync` regenerates ios/App/CapApp-SPM/Package.swift and re-introduces the clash every time, so the patch must run AFTER every sync, from the sync:ios script. Any game that adds @capacitor-firebase/app alongside @capacitor/app inherits this the first time someone tries an iOS build -- Atelier did, on its very first compile, and no gate upstream could see it because every one of them is about content or identity, not SwiftPM.",
   },
+  {
+    // 2026-10-13 JigDrop (bb8047b), ported 2026-10-22 to Arrow Sort Out, Take Me Out and Worm Maze.
+    // Keyed to the bake module, so it holds the fix where it landed without blocking a game that has
+    // not ported it yet; tests/liveops-baked.test.mjs in each game's prebuild checks the wiring.
+    id: 'liveops-bake-string-false',
+    file: 'src/lib/liveopsBake.js',
+    mustContain: "value === 'false') return false;",
+    why: "The offline live-ops snapshot must be typed like DEFAULT_CONFIG, not by RC's valueType: a template that stores a switch as STRING \"false\" baked the truthy string \"false\", so every device without Remote Config read the switch as ON. coerceLike() must map 'false' to the boolean false.",
+  },
+  {
+    id: 'liveops-bake-skips-experiments',
+    file: 'src/lib/liveopsBake.js',
+    mustContain: 'EXPERIMENT_KEYS.includes(key) || ARM_KEY.test(key)',
+    why: "experiments_active / experiments_defs / exp_<id>_arm must never be baked into the offline snapshot. Arrow's flat bake shipped experiments_active 'banner_onoff' (a STOPPED test), TMO's five ids and Worm Maze's three: every offline or pre-fetch device reported exposure to tests RC never randomised it into. The un-randomised offline player is the CONTROL arm, which is the default value.",
+  },
+  {
+    // 2026-10-13 JigDrop, ported 2026-10-22 to Arrow Sort Out and Take Me Out (Worm Maze: N/A — since
+    // c48051a Back costs a heart and stores no resume). Guard: tests/campaign-resume.test.mjs.
+    id: 'campaign-resume-exact-match',
+    file: 'src/lib/campaignResume.js',
+    mustContain: 'saved.v !== RESUME_FORMAT || saved.key !== spec.key',
+    why: 'A persisted campaign board may reopen ONLY on an exact key match (format + level + pack/picture identity): the same saved state on another pack version, another level or an edited board is a scrambled or unsolvable board. shouldRestore() must compare both the format version and the key, and anything else deals fresh and drops the slot.',
+  },
 ];
