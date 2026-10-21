@@ -163,6 +163,18 @@ export const GAMES = [
     rcPrefix: 'atelier',                     // IAP ids: atelier_remove_ads, atelier_coins_*
     live: { android: false, ios: false },
   },
+  {
+    key: 'fusecity',
+    name: "Fuse City",
+    dir: 'fusecity',                       // scaffolded from ringrescue 2026-10-21; game = the prototype (scripts/sync-prototype.mjs)
+    bundle: { android: 'com.nar.fusecity', ios: 'com.nar.fusecity' },   // Narcade, App Store "Fuse City" Apple ID 6825320434
+    appStoreId: '6825320434',
+    firebaseProject: 'fuse-city',          // project number 592819399577
+    bqDataset: '',
+    adminSlug: 'fusecity',
+    rcPrefix: 'fusecity',
+    live: { android: false, ios: false },
+  },
 ];
 
 export const game = (key) => GAMES.find((g) => g.key === key) || null;
